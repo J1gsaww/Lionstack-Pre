@@ -1308,7 +1308,26 @@
       if(di >= 0 && di < daysInMonth) daily[di] += computeOrder(o).net || 0;
     });
 
-    return { today, y, m, d, daysInMonth, bills: list.length, total, received, pending, pendingBills, products: topProducts, channels, daily };
+    // Expenses: Operational Expense rows by their own date, same period as the
+    // switch, leaving out the payroll category (the one with role 'payroll').
+    // payrollCategoryName(): the role-'payroll' category, the same one Payroll posts under.
+    const payName = payrollCategoryName();
+    const oxRows = (opex || []).filter(e=> e && typeof e.date === 'string' && inPeriod(e) && e.category !== payName);
+    const oxCat = {};
+    let expTotal = 0;
+    oxRows.forEach(e=>{
+      const a = Number(e.amount) || 0;
+      expTotal += a;
+      const k = e.category || '';
+      oxCat[k] = (oxCat[k] || 0) + a;
+    });
+    const expenses = Object.keys(oxCat).map(k=> ({
+      name: k ? (dispName('expenseCategories', k) || k) : T('sum.uncategorised'),
+      amount: oxCat[k], color: opexCatColor(k)
+    })).sort((a, b)=> b.amount - a.amount);
+
+    return { today, y, m, d, daysInMonth, bills: list.length, total, received, pending, pendingBills, products: topProducts, channels, daily,
+             expTotal, expCount: oxRows.length, expenses };
   }
   function products_byId(id){ return products.find(p=> p.id === id) || null; }
 
@@ -1334,6 +1353,7 @@
     const ticks = (arr)=> arr.map(n=> `<span>${n}</span>`).join('');
     const last = D.daysInMonth;
     const maxCh = Math.max(0, ...D.channels.map(c=> c.amount)) || 1;
+    const maxExp = Math.max(0, ...D.expenses.map(x=> x.amount)) || 1;
     const empty = `<p class="dash-empty">${esc(T('dash.noSales'))}</p>`;
 
     container.innerHTML = `
@@ -1404,6 +1424,19 @@
                 <div class="dash-chan-row"><span>${esc(c.name)}</span><span><b>฿${dashMoney(c.amount)}</b> <small>· ${D.total > 0 ? Math.round(c.amount / D.total * 100) : 0}%</small></span></div>
                 <div class="dash-chan-track"><div style="width:${Math.max(0, c.amount / maxCh * 100).toFixed(2)}%"></div></div>
               </div>`).join('') : empty}
+          </section>
+          <section class="dash-card dash-section dash-exp">
+            <div class="dash-sec-head dash-exp-head">
+              <h2>${esc(T('dash.expenses'))} · ${esc(periodLabel)}</h2>
+              <span class="dash-exp-count">${esc(T('dash.entries').replace('{n}', D.expCount))}</span>
+            </div>
+            <div class="dash-exp-total">฿${dashMoney(D.expTotal)}</div>
+            ${D.expenses.length ? D.expenses.map(x=> `
+              <div class="dash-chan">
+                <div class="dash-chan-row"><span class="dash-exp-name"><i class="dash-dot" style="background:${esc(x.color)}"></i>${esc(x.name)}</span><b>฿${dashMoney(x.amount)}</b></div>
+                <div class="dash-chan-track"><div style="width:${Math.max(0, x.amount / maxExp * 100).toFixed(2)}%; background:${esc(x.color)}"></div></div>
+              </div>`).join('') : `<p class="dash-empty">${esc(T('dash.noExpenses'))}</p>`}
+            <span class="dash-exp-note">${esc(T('dash.expNote'))}</span>
           </section>
         </div>
       </div>`;
@@ -6066,6 +6099,8 @@
       'dash.avg': 'เฉลี่ยต่อบิล', 'dash.pendingBills': 'บิลที่ยังค้าง', 'dash.daily': 'ยอดขายรายวัน', 'dash.past': 'วันที่ผ่านมา',
       'dash.max': 'สูงสุด', 'dash.top': 'สินค้าขายดี', 'dash.channels': 'แยกตามช่องทาง', 'dash.qty': '{n} ชิ้น',
       'dash.noSales': 'ยังไม่มียอดขายในช่วงนี้', 'dash.noChannel': 'ไม่ระบุช่องทาง',
+      'dash.expenses': 'รายจ่าย', 'dash.entries': '{n} รายการ', 'dash.noExpenses': 'ยังไม่มีรายจ่ายในช่วงนี้',
+      'dash.expNote': 'จาก Operational Expense · ไม่รวมเงินเดือน (Payroll)',
       'delete': 'ลบ', 'edit': 'แก้ไข', 'save': 'บันทึก', 'cancel': 'ยกเลิก',
       'exp.from': 'จากวันที่', 'exp.to': 'ถึงวันที่', 'exp.tag': 'ป้ายกำกับ', 'exp.all': 'ทั้งหมด',
       'exp.restockOf':'\u0E40\u0E15\u0E34\u0E21\u0E2A\u0E15\u0E4A\u0E2D\u0E01 \u2014 {p}', 'exp.newStockOf':'\u0E2A\u0E15\u0E4A\u0E2D\u0E01\u0E15\u0E31\u0E49\u0E07\u0E15\u0E49\u0E19 \u2014 {p}', 'exp.auto':'\u0E23\u0E30\u0E1A\u0E1A\u0E25\u0E07\u0E43\u0E2B\u0E49', 'exp.clearFilter': 'ล้างตัวกรอง', 'exp.add': '+ เพิ่มรายการ', 'exp.addTitle': 'เพิ่มรายการรายจ่าย', 'exp.editTitle': 'แก้ไขรายการรายจ่าย',
@@ -6152,6 +6187,8 @@
       'dash.avg': 'Average per bill', 'dash.pendingBills': 'Bills still owing', 'dash.daily': 'Daily sales', 'dash.past': 'Earlier days',
       'dash.max': 'Peak', 'dash.top': 'Best sellers', 'dash.channels': 'By channel', 'dash.qty': '{n} pcs',
       'dash.noSales': 'No sales in this period yet', 'dash.noChannel': 'No channel set',
+      'dash.expenses': 'Expenses', 'dash.entries': '{n} entries', 'dash.noExpenses': 'No expenses in this period yet',
+      'dash.expNote': 'From Operational Expense · payroll not included',
       'delete': 'Delete', 'edit': 'Edit', 'save': 'Save', 'cancel': 'Cancel',
       'exp.from': 'From', 'exp.to': 'To', 'exp.tag': 'Tag', 'exp.all': 'All',
       'exp.restockOf':'Restock \u2014 {p}', 'exp.newStockOf':'Opening stock \u2014 {p}', 'exp.auto':'Auto', 'exp.clearFilter': 'Clear filter', 'exp.add': '+ Add entry', 'exp.addTitle': 'Add expense', 'exp.editTitle': 'Edit expense',
