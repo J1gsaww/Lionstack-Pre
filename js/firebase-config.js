@@ -389,6 +389,8 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
     paint();
     if(persistentCache && syncFlagKey()){ try{ localStorage.setItem(syncFlagKey(), '1'); }catch(e){} }
     console.info('[firebase] all collections in from the server');
+    // Modules that must only act on the server's copy (one-time data fixes) wait for this.
+    if(!window.__ssServerSynced){ window.__ssServerSynced = true; window.dispatchEvent(new Event('store-server-synced')); }
     for(const key of ITEM_COLLS){
       let legacy = null;
       appH.snap.forEach(d=>{ if(d.id === key) legacy = joinParts(d.data()); });

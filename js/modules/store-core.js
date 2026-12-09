@@ -290,6 +290,59 @@
   // status is the LOCKED "paid" one — nothing enters the books before payment.
   function paidStatusName(){ const st = statusByRole('invoiceStatuses','paid'); return st ? st.name : null; }
   function isPaidOrder(o){ const pn = paidStatusName(); return !!pn && o.invoiceStatus === pn; }
+  // Invoice status follows the order status: moving a bill INTO the locked
+  // "complete" order status sets the invoice to the locked "paid" one and keeps
+  // what it was in invoiceStatusBeforeComplete; moving it back OUT restores
+  // that value, so the books return to how they were. paidAmount is untouched.
+  // Call after o.orderStatus has its new value; prevOrderStatus is the old one.
+  function syncInvoiceWithOrder(o, prevOrderStatus){
+    const cName = (statusByRole('orderStatuses','complete') || {}).name;
+    const pName = paidStatusName();
+    if(!o || !cName || !pName) return;
+    const was = prevOrderStatus === cName, now = o.orderStatus === cName;
+    if(now && !was){
+      if(o.invoiceStatus !== pName){ o.invoiceStatusBeforeComplete = o.invoiceStatus ?? ''; o.invoiceStatus = pName; }
+      else delete o.invoiceStatusBeforeComplete;   // already paid — nothing to restore later
+    }else if(was && !now && Object.prototype.hasOwnProperty.call(o, 'invoiceStatusBeforeComplete')){
+      o.invoiceStatus = o.invoiceStatusBeforeComplete;
+      delete o.invoiceStatusBeforeComplete;
+    }
+  }
+  // One-time fix for bills that were already "complete" before the rule above
+  // existed but whose invoice is not "paid". Runs once per company (the result
+  // is kept in config.completePaidBackfill) and only after every collection has
+  // come in from the SERVER, so it never works on a partial cached copy.
+  let _backfillHooked = false;
+  function scheduleCompletePaidBackfill(){
+    if(_backfillHooked) return;
+    _backfillHooked = true;
+    if(window.__ssServerSynced) backfillCompletePaid();
+    else window.addEventListener('store-server-synced', ()=> backfillCompletePaid(), { once: true });
+  }
+  async function backfillCompletePaid(){
+    try{
+      await loadConfig();                                 // the server's copy, not a stale one
+      if(config.completePaidBackfill) return;
+      const cName = (statusByRole('orderStatuses','complete') || {}).name;
+      const pName = paidStatusName();
+      if(!cName || !pName) return;
+      orders = await window.Store.list(K_ORDERS);
+      if(window.__markItemsSeen) window.__markItemsSeen(K_ORDERS);
+      let bills = 0, closed = 0;
+      orders.forEach(o=>{
+        if(o.orderStatus !== cName || o.invoiceStatus === pName) return;
+        closed += Math.max(0, (computeOrder(o).net || 0) - (o.paidAmount || 0));
+        o.invoiceStatusBeforeComplete = o.invoiceStatus ?? '';
+        o.invoiceStatus = pName;
+        bills++;
+      });
+      if(bills) await saveOrders();
+      closed = Math.round(closed * 100) / 100;
+      config.completePaidBackfill = { at: new Date().toISOString(), by: currentActorName(), bills, closedOutstanding: closed };
+      await saveConfig();
+      console.info('[store] complete→paid backfill: ' + bills + ' bills set to paid, outstanding closed ' + closed.toFixed(2));
+    }catch(e){ console.error('[store] complete→paid backfill failed', e); }
+  }
   // Outstanding balance. A bill whose invoice status is the locked "paid" one is
   // settled by definition — whatever was typed in Partially Paid, nothing is due.
   // Ledger style: nothing there is a dash, not a zero.
@@ -369,6 +422,7 @@
     seedShippingCost();
     syncDeliveries();
     await runPromoConditionCheck();
+    scheduleCompletePaidBackfill();
     if(window.registerNotifyProvider){
       window.registerNotifyProvider(()=> promotions
         .filter(p=> p.closed && !p.endedAck)
@@ -3311,7 +3365,9 @@
         tr.querySelectorAll('.art-inline-sel').forEach(sel=>{
           sel.addEventListener('change', async (e)=>{
             const o = orders.find(x=> x.id===id); if(!o) return;
+            const _prevOs = o.orderStatus;
             o[e.target.dataset.field] = e.target.value;
+            if(e.target.dataset.field === 'orderStatus') syncInvoiceWithOrder(o, _prevOs);
             await saveOrders();
             renderOrdersTable(body);
           });
@@ -4268,6 +4324,9 @@
         note: g('oNote').value.trim(),
         tag: g('oTag').value, orderStatus: g('oOs').value, invoiceStatus: g('oIs').value
       };
+      // `data` replaces the whole bill, so carry the remembered invoice status over.
+      if(row && Object.prototype.hasOwnProperty.call(row, 'invoiceStatusBeforeComplete')) data.invoiceStatusBeforeComplete = row.invoiceStatusBeforeComplete;
+      syncInvoiceWithOrder(data, row ? row.orderStatus : null);
       const _saveBtn = g('oSave'); if(_saveBtn) _saveBtn.disabled = true;   // no double-click while the number is reserved
       try{
         if(ordEditingId && row && date === row.date && row.invoiceNumber){ data.invoiceNumber = row.invoiceNumber; }
@@ -5242,7 +5301,9 @@
         const newStatus = col.dataset.status;
         const o = orders.find(x=> x.id===id);
         if(o && o[m.field] !== newStatus){
+          const _prevOs = o.orderStatus;
           o[m.field] = newStatus;
+          if(m.field === 'orderStatus') syncInvoiceWithOrder(o, _prevOs);
           await saveOrders();
           drawKanban(body, mode);
         }
