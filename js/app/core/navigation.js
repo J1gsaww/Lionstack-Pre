@@ -45,7 +45,7 @@ function roomNavKey(view){
 // kept in code but hidden from the sidebar and made unreachable via navigateTo.
 // Flip STORE_ONLY to false to bring the full Base App back. ----
 const STORE_ONLY = true;
-const STORE_HOME_MODULE = 'stock';   // landing page in store mode (the old 'accounting' page was removed)
+const STORE_HOME_MODULE = 'salesDashboard';   // landing page in store mode (was 'stock', which still exists)
 const KANBAN_VIEWS = new Set(['home', 'room', 'maincal', 'globalnote', 'notify']);
 
 let navCollapsed = new Set();
@@ -103,6 +103,11 @@ function renderSidebar(){
     ['nav.cat.org',       [ modItem('businessProfile'), modItem('employeeMgmt') ]],
     ['nav.cat.setting',   [ modItem('importExport'), pageItem('setting','nav.setting','setting'), pageItem('usersetting','nav.usersetting',null), modItem('rolesAccess'), modItem('sellStockSetting'), modItem('customerDoc'), modItem('accountingSetting'), modItem('deliverySetting'), modItem('commissionSetting') ]],
   ];
+  // Modules marked alwaysVisible (the sales dashboard) sit above the categories for every role.
+  ['salesDashboard'].forEach(id=>{
+    const m = getModule(id);
+    if(m && m.pageId && m.alwaysVisible) html += `<div class="nav-item ${activeKey===('mod:'+m.id)?'active':''}" data-nav="module" data-module="${m.id}"><span class="dot"></span><span class="label">${escapeHtml(moduleNavLabel(m))}</span></div>`;
+  });
   NAV_CATS.forEach(([titleKey, items])=>{
     const shown = items.filter(Boolean);
     if(!shown.length) return;
@@ -137,7 +142,7 @@ function renderSidebar(){
 }
 
 // Sidebar order, used to pick a landing page when the requested one is missing.
-const NAV_MODULE_ORDER = ['importExport','stock','sell','delivery','revenueAcct','cogsInventory','expenseAp','financialReport','payroll','empCalendar','businessProfile','employeeMgmt','customerDoc','commissionSetting','accountingSetting'];
+const NAV_MODULE_ORDER = ['salesDashboard','importExport','stock','sell','delivery','revenueAcct','cogsInventory','expenseAp','financialReport','payroll','empCalendar','businessProfile','employeeMgmt','customerDoc','commissionSetting','accountingSetting'];
 function firstAvailableModule(){
   for(const id of NAV_MODULE_ORDER){
     const m = getModule(id);

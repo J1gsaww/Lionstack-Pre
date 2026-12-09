@@ -1247,6 +1247,184 @@
     return mod;
   }
 
+  /* ================= Sales Dashboard (landing page, every role) =================
+     One page that follows the screen width (phone: one column; desktop: the
+     two-column layout). Figures come from the real bills:
+       - total sales: every bill, by bill date
+       - received / outstanding / bills still owing: pendingOf + isPaidOrder,
+         the same rules the accounting pages use
+       - channels: the bill's "Sold via Platform"
+     The daily chart always shows the whole current month; everything else
+     follows the Today / This month switch. */
+  let dashView = 'month';
+  const DASH_MON_TH = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
+  const DASH_MON_EN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const DASH_MONF_TH = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+  const DASH_MONF_EN = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const DASH_DOW_TH = ['อาทิตย์','จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์'];
+  const DASH_DOW_EN = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  const dashMoney = (n)=> Math.round(n || 0).toLocaleString('en-US');
+
+  function dashData(){
+    const today = (typeof window.localIso === 'function') ? window.localIso() : new Date().toISOString().slice(0, 10);
+    const mk = today.slice(0, 7);
+    const y = +today.slice(0, 4), m = +today.slice(5, 7), d = +today.slice(8, 10);
+    const daysInMonth = new Date(y, m, 0).getDate();
+    const inPeriod = (o)=> dashView === 'day' ? o.date === today : (o.date.slice(0, 7) === mk && o.date <= today);
+    const list = orders.filter(o=> o && typeof o.date === 'string' && inPeriod(o)).map(computeOrder);
+
+    let total = 0, received = 0, pending = 0, pendingBills = 0;
+    const prod = {}, chan = {};
+    list.forEach(co=>{
+      const net = co.net || 0;
+      const due = pendingOf(co);
+      total += net;
+      pending += due;
+      received += isPaidOrder(co) ? net : Math.min(net, co.paidAmount || 0);
+      if(due > 0) pendingBills++;
+      (co.items || []).forEach(it=>{
+        if(it.kind === 'repair') return;                       // a repair job is a service, not a product
+        const key = it.productId || ('name:' + (it.productName || ''));
+        const p = prod[key] || (prod[key] = { id: it.productId, name: it.productName || '', qty: 0, amount: 0 });
+        const gross = (it.qty || 0) * (it.price || 0);
+        p.qty += (it.qty || 0);
+        p.amount += gross - dAmt(gross, it.discount, it.discountType);
+      });
+      const ck = co.platform || '';
+      chan[ck] = (chan[ck] || 0) + net;
+    });
+    const topProducts = Object.values(prod).map(p=>{
+      const cur = p.id ? products_byId(p.id) : null;
+      return { ...p, name: (cur && cur.name) || p.name || "-" };
+    }).sort((a, b)=> b.amount - a.amount || b.qty - a.qty).slice(0, 5);
+    const channels = Object.keys(chan).map(k=> ({ name: k ? dispName('platforms', k) : T('dash.noChannel'), amount: chan[k] }))
+      .sort((a, b)=> b.amount - a.amount);
+
+    // Daily bars: every bill dated in the current month, whatever the switch says.
+    const daily = new Array(daysInMonth).fill(0);
+    orders.forEach(o=>{
+      if(!o || typeof o.date !== 'string' || o.date.slice(0, 7) !== mk) return;
+      const di = +o.date.slice(8, 10) - 1;
+      if(di >= 0 && di < daysInMonth) daily[di] += computeOrder(o).net || 0;
+    });
+
+    return { today, y, m, d, daysInMonth, bills: list.length, total, received, pending, pendingBills, products: topProducts, channels, daily };
+  }
+  function products_byId(id){ return products.find(p=> p.id === id) || null; }
+
+  function renderDashboard(container){
+    if(!container) return;
+    const en = (window.appLang && window.appLang()) === 'en';
+    const D = dashData();
+    const monS = (en ? DASH_MON_EN : DASH_MON_TH)[D.m - 1];
+    const dow = new Date(D.y, D.m - 1, D.d).getDay();
+    const dateLine = en
+      ? `${DASH_DOW_EN[dow]} ${D.d} ${DASH_MONF_EN[D.m - 1]} ${D.y}`
+      : `${DASH_DOW_TH[dow]} ${D.d} ${DASH_MONF_TH[D.m - 1]} ${D.y + 543}`;
+    const periodLabel = dashView === 'day' ? T('dash.today') : (D.d === 1 ? `1 ${monS}` : `1–${D.d} ${monS}`);
+    const rPct = D.total > 0 ? Math.max(0, Math.min(100, D.received / D.total * 100)) : 0;
+    const avg = D.bills ? D.total / D.bills : 0;
+    const maxDay = Math.max(0, ...D.daily);
+    const bars = D.daily.map((v, i)=>{
+      const day = i + 1;
+      const cls = day === D.d ? 'is-today' : (v > 0 ? 'has-sales' : 'is-empty');
+      const h = (v > 0 && maxDay > 0) ? Math.max(2, v / maxDay * 100) : 0;
+      return `<div class="dash-bar ${cls}" style="height:${h ? 'max(4px, ' + h.toFixed(2) + '%)' : '4px'}" title="${day} ${esc(monS)} · ฿${dashMoney(v)}"></div>`;
+    }).join('');
+    const ticks = (arr)=> arr.map(n=> `<span>${n}</span>`).join('');
+    const last = D.daysInMonth;
+    const maxCh = Math.max(0, ...D.channels.map(c=> c.amount)) || 1;
+    const empty = `<p class="dash-empty">${esc(T('dash.noSales'))}</p>`;
+
+    container.innerHTML = `
+      <div class="dash">
+        <div class="dash-head">
+          <div class="dash-title">
+            <span class="dash-date">${esc(dateLine)}</span>
+            <h1>${esc(T('dash.title'))}</h1>
+          </div>
+          <div class="dash-tabs" role="tablist" aria-label="${esc(T('dash.period'))}">
+            <button type="button" role="tab" data-dash-view="day" aria-selected="${dashView === 'day'}" class="${dashView === 'day' ? 'active' : ''}">${esc(T('dash.today'))}</button>
+            <button type="button" role="tab" data-dash-view="month" aria-selected="${dashView === 'month'}" class="${dashView === 'month' ? 'active' : ''}">${esc(T('dash.month'))}</button>
+          </div>
+        </div>
+
+        <div class="dash-top">
+          <div class="dash-hero">
+            <div class="dash-hero-row">
+              <span>${esc(T('dash.total'))} · ${esc(periodLabel)}</span>
+              <span>${esc(T('dash.bills').replace('{n}', D.bills))}</span>
+            </div>
+            <div class="dash-hero-total">฿${dashMoney(D.total)}</div>
+            <div class="dash-split"><div class="dash-split-rec" style="width:${rPct.toFixed(2)}%"></div><div class="dash-split-pen" style="width:${D.total > 0 ? (100 - rPct).toFixed(2) : 0}%"></div></div>
+            <div class="dash-hero-grid">
+              <div><span class="dash-key"><i class="dash-dot dash-dot-rec"></i>${esc(T('dash.received'))}</span><b>฿${dashMoney(D.received)}</b></div>
+              <div><span class="dash-key"><i class="dash-dot dash-dot-pen"></i>${esc(T('dash.pending'))}</span><b class="dash-pen-text">฿${dashMoney(D.pending)}</b></div>
+            </div>
+          </div>
+          <div class="dash-side">
+            <div class="dash-card dash-stat"><span>${esc(T('dash.avg'))}</span><b>฿${dashMoney(avg)}</b></div>
+            <div class="dash-card dash-stat"><span>${esc(T('dash.pendingBills'))}</span><b>${esc(T('dash.bills').replace('{n}', D.pendingBills))}</b></div>
+          </div>
+        </div>
+
+        <section class="dash-card dash-section">
+          <div class="dash-sec-head">
+            <h2>${esc(T('dash.daily'))} · <span class="dash-mon-full">${esc((en ? DASH_MONF_EN : DASH_MONF_TH)[D.m - 1])}</span><span class="dash-mon-short">${esc(monS)}</span></h2>
+            <div class="dash-legend dash-legend-top">
+              <span><i class="dash-dot dash-dot-today"></i>${esc(T('dash.today'))}</span>
+              <span><i class="dash-dot dash-dot-past"></i>${esc(T('dash.past'))}</span>
+              <span>${esc(T('dash.max'))} ฿${dashMoney(maxDay)}</span>
+            </div>
+            <span class="dash-max-mobile">${esc(T('dash.max'))} ฿${dashMoney(maxDay)}</span>
+          </div>
+          <div class="dash-bars">${bars}</div>
+          <div class="dash-ticks dash-ticks-desk">${ticks([1, 5, 10, 15, 20, 25, last])}</div>
+          <div class="dash-ticks dash-ticks-mob">${ticks([1, 8, 15, 22, last])}</div>
+          <div class="dash-legend dash-legend-bottom">
+            <span><i class="dash-dot dash-dot-today"></i>${esc(T('dash.today'))}</span>
+            <span><i class="dash-dot dash-dot-past"></i>${esc(T('dash.past'))}</span>
+          </div>
+        </section>
+
+        <div class="dash-pair">
+          <section class="dash-card dash-section">
+            <h2>${esc(T('dash.top'))} · ${esc(periodLabel)}</h2>
+            ${D.products.length ? D.products.map((p, i)=> `
+              <div class="dash-prod">
+                <span class="dash-rank">${i + 1}</span>
+                <div class="dash-prod-name"><span>${esc(p.name)}</span><small>${esc(T('dash.qty').replace('{n}', p.qty.toLocaleString('en-US')))}</small></div>
+                <b>฿${dashMoney(p.amount)}</b>
+              </div>`).join('') : empty}
+          </section>
+          <section class="dash-card dash-section">
+            <h2>${esc(T('dash.channels'))} · ${esc(periodLabel)}</h2>
+            ${D.channels.length ? D.channels.map(c=> `
+              <div class="dash-chan">
+                <div class="dash-chan-row"><span>${esc(c.name)}</span><span><b>฿${dashMoney(c.amount)}</b> <small>· ${D.total > 0 ? Math.round(c.amount / D.total * 100) : 0}%</small></span></div>
+                <div class="dash-chan-track"><div style="width:${Math.max(0, c.amount / maxCh * 100).toFixed(2)}%"></div></div>
+              </div>`).join('') : empty}
+          </section>
+        </div>
+      </div>`;
+    container.querySelectorAll('[data-dash-view]').forEach(b=> b.addEventListener('click', ()=>{
+      if(dashView === b.dataset.dashView) return;
+      dashView = b.dataset.dashView;
+      renderDashboard(container);
+    }));
+  }
+
+  window.registerModule({
+    id: 'salesDashboard',
+    navLabel: { th: 'ภาพรวมยอดขาย', en: 'Sales Dashboard' },
+    pageId: 'page-salesDashboard',
+    alwaysVisible: true,               // every role sees it (sidebar skips the role check)
+    async onInit(){ await ensureLoaded(); },
+    async onRemoteChange(keys){ await reloadFromRemote(keys); },
+    mount(container){ container.innerHTML = `<div class="content"><div id="salesDashboardBody"></div></div>`; },
+    render(){ renderDashboard(document.getElementById('salesDashboardBody')); }
+  });
+
   window.registerModule(makeStoreModule({ id:'stock',           navLabel:{ th:'จัดการสต๊อก', en:'Stock Management' },  subpages:['products','stockHistory','productHistory'], dataTools:_dataTools }));
   window.registerModule(makeStoreModule({ id:'accountingSetting', navLabel:{ th:'\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E1A\u0E31\u0E0D\u0E0A\u0E35', en:'Accounting Setting' }, subpages:['accountingSetting'] }));
   window.registerModule(makeStoreModule({ id:'commissionSetting', navLabel:{ th:'\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E04\u0E2D\u0E21\u0E21\u0E34\u0E0A\u0E0A\u0E31\u0E48\u0E19', en:'Commission Setting' }, subpages:['commissionSetting'] }));
@@ -5883,6 +6061,11 @@
     th: {
       'title': 'ระบบจัดการร้านค้า', 'crumb': 'ระบบจัดการร้านค้า',
       'soon': 'กำลังพัฒนาส่วนนี้…',
+      'dash.title': 'ภาพรวมยอดขาย', 'dash.period': 'ช่วงเวลา', 'dash.today': 'วันนี้', 'dash.month': 'เดือนนี้',
+      'dash.total': 'ยอดขายรวม', 'dash.bills': '{n} บิล', 'dash.received': 'ได้รับเงินแล้ว', 'dash.pending': 'ค้างชำระ',
+      'dash.avg': 'เฉลี่ยต่อบิล', 'dash.pendingBills': 'บิลที่ยังค้าง', 'dash.daily': 'ยอดขายรายวัน', 'dash.past': 'วันที่ผ่านมา',
+      'dash.max': 'สูงสุด', 'dash.top': 'สินค้าขายดี', 'dash.channels': 'แยกตามช่องทาง', 'dash.qty': '{n} ชิ้น',
+      'dash.noSales': 'ยังไม่มียอดขายในช่วงนี้', 'dash.noChannel': 'ไม่ระบุช่องทาง',
       'delete': 'ลบ', 'edit': 'แก้ไข', 'save': 'บันทึก', 'cancel': 'ยกเลิก',
       'exp.from': 'จากวันที่', 'exp.to': 'ถึงวันที่', 'exp.tag': 'ป้ายกำกับ', 'exp.all': 'ทั้งหมด',
       'exp.restockOf':'\u0E40\u0E15\u0E34\u0E21\u0E2A\u0E15\u0E4A\u0E2D\u0E01 \u2014 {p}', 'exp.newStockOf':'\u0E2A\u0E15\u0E4A\u0E2D\u0E01\u0E15\u0E31\u0E49\u0E07\u0E15\u0E49\u0E19 \u2014 {p}', 'exp.auto':'\u0E23\u0E30\u0E1A\u0E1A\u0E25\u0E07\u0E43\u0E2B\u0E49', 'exp.clearFilter': 'ล้างตัวกรอง', 'exp.add': '+ เพิ่มรายการ', 'exp.addTitle': 'เพิ่มรายการรายจ่าย', 'exp.editTitle': 'แก้ไขรายการรายจ่าย',
@@ -5964,6 +6147,11 @@
     en: {
       'title': 'Simple Store Management', 'crumb': 'Store management console',
       'soon': 'This section is coming soon…',
+      'dash.title': 'Sales overview', 'dash.period': 'Period', 'dash.today': 'Today', 'dash.month': 'This month',
+      'dash.total': 'Total sales', 'dash.bills': '{n} bills', 'dash.received': 'Received', 'dash.pending': 'Outstanding',
+      'dash.avg': 'Average per bill', 'dash.pendingBills': 'Bills still owing', 'dash.daily': 'Daily sales', 'dash.past': 'Earlier days',
+      'dash.max': 'Peak', 'dash.top': 'Best sellers', 'dash.channels': 'By channel', 'dash.qty': '{n} pcs',
+      'dash.noSales': 'No sales in this period yet', 'dash.noChannel': 'No channel set',
       'delete': 'Delete', 'edit': 'Edit', 'save': 'Save', 'cancel': 'Cancel',
       'exp.from': 'From', 'exp.to': 'To', 'exp.tag': 'Tag', 'exp.all': 'All',
       'exp.restockOf':'Restock \u2014 {p}', 'exp.newStockOf':'Opening stock \u2014 {p}', 'exp.auto':'Auto', 'exp.clearFilter': 'Clear filter', 'exp.add': '+ Add entry', 'exp.addTitle': 'Add expense', 'exp.editTitle': 'Edit expense',
