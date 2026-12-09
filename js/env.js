@@ -135,6 +135,15 @@ window.__ITEM_COLLECTIONS = new Set([
   'mod_store_productlog',
   'mod_store_opexlog'
 ]);
+// Item collections NOT read at start: the edit-history logs. Each is loaded
+// only when its page is opened (last 3 months; older when the date filter
+// reaches back) — see __loadLazy in firebase-config.js. Nothing computes
+// totals from these. mod_store_stocklog is NOT here: accounting reads it.
+window.__LAZY_COLLECTIONS = new Set([
+  'mod_store_orderlog',
+  'mod_store_productlog',
+  'mod_store_opexlog'
+]);
 // Flips true once the first hydrate finishes. Until then, item writes are
 // blocked so a half-loaded page can't overwrite the cloud with a short list.
 window.__ssHydrated = false;

@@ -56,13 +56,14 @@ function ui(){
   }
   return el;
 }
-function setStatus(state, text, onRetry){
+function setStatus(state, text, onRetry, retryLabel){
   const el = ui();
   el.className = 'fb-status fb-' + state;
   el.style.display = '';
   el.innerHTML = '<span class="fb-dot"></span><span class="fb-text"></span>' +
-    (onRetry ? '<button type="button" class="fb-retry">Retry</button>' : '');
+    (onRetry ? '<button type="button" class="fb-retry"></button>' : '');
   el.querySelector('.fb-text').textContent = text;
+  if(onRetry) el.querySelector('.fb-retry').textContent = retryLabel || 'Retry';
   const btn = el.querySelector('.fb-retry');
   if(btn) btn.addEventListener('click', onRetry);
 }
@@ -85,6 +86,23 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
   const inFlightKeys = new Set();   // keys being written right now (incl. image upload)
   let signedIn = false;        // rules reject every write until someone signs in
   const SLOW_MS = 8000;        // after this a write is "queued", not "in progress"
+  // Load timeouts — instead of a loading screen that spins forever.
+  const BOOT_TIMEOUT_MS = 20000;   // downloading the Firebase SDK
+  const LOAD_TIMEOUT_MS = 20000;   // first snapshot of a collection / no server progress on a cold start
+  const SYNC_NOTE_MS    = 3000;    // opened from cache, server still silent → show the offline pill
+  let syncWait = null;             // null | 'offline'
+  let syncTimers = [];
+  const clearSyncTimers = ()=>{ syncTimers.forEach(clearTimeout); syncTimers = []; };
+  // "This device has loaded everything from the server at least once" — per
+  // company account, so another account on the same browser starts cold.
+  const SYNC_FLAG = 'ss_server_synced_v1:';
+  const syncFlagKey = ()=>{
+    const u = window.firebaseAuth && window.firebaseAuth.currentUser;
+    return u ? SYNC_FLAG + u.uid : '';
+  };
+  let persistentCache = false;     // memory-only cache → every start is a cold start
+  const LAZY = window.__LAZY_COLLECTIONS || new Set();
+  const withTimeout = (p, ms, what)=> Promise.race([p, new Promise((_, rej)=> setTimeout(()=> rej(new Error((what || 'operation') + ' timeout')), ms))]);
 
   const sleep = (ms)=> new Promise(r=> setTimeout(r, ms));
   const joinParts = (data)=>{
@@ -102,6 +120,11 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
       setStatus('bad', 'ยังบันทึกขึ้น Firebase ไม่สำเร็จ ' + failed.size + ' รายการ', retryFailed);
       return;
     }
+    if(syncWait === 'offline'){
+      const n = pending.size + queued.size + inFlight + heldBlobs.size;
+      setStatus('wait', 'ออฟไลน์อยู่ — บันทึกได้ตามปกติ ข้อมูลจะถูกส่งขึ้นคลาวด์เมื่อกลับมาออนไลน์' + (n ? ' (รอส่ง ' + n + ' รายการ)' : ''));
+      return;
+    }
     // Firestore only resolves a write once the SERVER confirms it. Offline or on a
     // slow link that promise just sits there — the data is already safe in the
     // on-disk queue, so say "waiting to sync" instead of a spinner that never ends.
@@ -112,11 +135,11 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
   }
 
   async function boot(){
-    const [{ initializeApp }, fs, authMod] = await Promise.all([
+    const [{ initializeApp }, fs, authMod] = await withTimeout(Promise.all([
       import(SDK + 'firebase-app.js'),
       import(SDK + 'firebase-firestore.js'),
       import(SDK + 'firebase-auth.js')
-    ]);
+    ]), BOOT_TIMEOUT_MS, 'Firebase SDK download');
     const app = initializeApp(window.FIREBASE_CONFIG);
     fbApp = app;
     // Persistent cache = Firestore keeps unsent writes on disk and replays them
@@ -125,6 +148,7 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
       db = fs.initializeFirestore(app, {
         localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() })
       });
+      persistentCache = true;
     }catch(e){
       console.warn('[firebase] persistent cache unavailable, using memory cache', e);
       db = fs.getFirestore(app);
@@ -229,8 +253,9 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
   }
 
   /* ---- LIVE SYNC ----
-     Every collection is read through onSnapshot, not getDocs: the first server
-     snapshot is the initial load (hydrate), and every snapshot after that is
+     Every collection is read through onSnapshot, not getDocs: the first
+     snapshot (on-disk cache or server, whichever is first) is the initial load
+     (hydrate), and every snapshot after that is the server catching up or
      another device's change arriving within a second or two. Changes this
      device still has queued are skipped so a remote copy can't overwrite an
      edit that hasn't been sent yet. Each change is applied to the cache and
@@ -268,26 +293,124 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
       announceRemote(k);
     });
   }
-  // Resolves with the first snapshot that came from the SERVER (a cached one is
-  // only accepted if the server hasn't answered within 12 s — offline start).
-  function listen(colRef, onLater){
-    return new Promise((resolve, reject)=>{
-      let first = true, cached = null;
-      const fallback = setTimeout(()=>{ if(first && cached){ first = false; console.warn('[firebase] server slow — starting from the offline cache'); resolve(cached); } }, 12000);
+  // Open a live listener on one collection. Resolves with a holder as soon as
+  // the FIRST snapshot arrives — from the on-disk cache or from the server,
+  // whichever is first (no waiting for metadata.fromCache to go false).
+  //   holder.snap    newest snapshot seen (hydrate builds the cache from it)
+  //   holder.server  true once a snapshot from the SERVER has arrived
+  //   holder.live    set by hydrate once the cache is built; from then on each
+  //                  snapshot's changes go to onLater (live sync)
+  // Rejects if nothing at all arrives within LOAD_TIMEOUT_MS.
+  function watch(colRef, gen, onLater, onServer){
+    const holder = { snap: null, server: false, live: false };
+    let serverResolve;
+    holder.serverReady = new Promise(r=> serverResolve = r);
+    holder.ready = new Promise((resolve, reject)=>{
+      let first = true;
+      const timer = setTimeout(()=>{ if(first){ first = false; reject(new Error('load timeout: ' + colRef.path)); } }, LOAD_TIMEOUT_MS);
       const unsub = fsMod.onSnapshot(colRef, { includeMetadataChanges: true }, (snap)=>{
-        if(first){
-          if(snap.metadata.fromCache){ cached = snap; return; }
-          first = false; clearTimeout(fallback); resolve(snap); return;
+        if(gen !== hydrateGen) return;
+        if(holder.live){
+          // Skip our own not-yet-confirmed writes; metadata-only changes are excluded by default.
+          const changes = snap.docChanges().filter(c=> !c.doc.metadata.hasPendingWrites);
+          if(changes.length) onLater(changes);
         }
-        // Skip our own not-yet-confirmed writes; metadata-only changes are excluded by default.
-        const changes = snap.docChanges().filter(c=> !c.doc.metadata.hasPendingWrites);
-        if(changes.length) onLater(changes);
+        holder.snap = snap;
+        if(!snap.metadata.fromCache && !holder.server){ holder.server = true; serverResolve(); onServer(snap); }
+        if(first){ first = false; clearTimeout(timer); resolve(holder); }
       }, (err)=>{
-        if(first){ first = false; clearTimeout(fallback); reject(err); }
+        if(first){ first = false; clearTimeout(timer); reject(err); }
         else console.warn('[firebase] live sync stopped', err);
       });
       unsubs.push(unsub);
     });
+    return holder;
+  }
+  let hydrateGen = 0;
+  let serverInGen = 0;
+  let appHolder = null;              // the appdata listener of the current hydrate
+
+  // Cold start: resolve once EVERY collection has heard from the server. Fails
+  // when no collection makes progress for LOAD_TIMEOUT_MS (a big first download
+  // keeps the clock reset as long as collections keep arriving).
+  function waitAllServer(holders, onProgress){
+    return new Promise((resolve, reject)=>{
+      let timer = null, over = false;
+      const count = ()=> holders.filter(h=> h.server).length;
+      const arm = ()=>{ clearTimeout(timer); timer = setTimeout(()=>{ over = true; reject(new Error('server timeout')); }, LOAD_TIMEOUT_MS); };
+      const check = ()=>{
+        if(over) return;
+        if(typeof onProgress === 'function'){ try{ onProgress(count(), holders.length); }catch(e){} }
+        if(count() === holders.length){ clearTimeout(timer); resolve(); } else arm();
+      };
+      holders.forEach(h=> h.serverReady.then(check));
+      check();
+    });
+  }
+
+  /* ---- appdata writes that can't be confirmed yet ----
+     A module that finds no document (mod_store_config, roles, payroll…) seeds
+     defaults and saves them. If the document is merely missing from THIS
+     device's cache, that save would replace the real one in the cloud. So a
+     write to an appdata key that isn't in the snapshot we have, before the
+     server has answered for appdata, is held here. When the server answers:
+       document exists     → the held value is dropped, the server copy is used
+       document is missing → the held value is sent (creating it is correct). */
+  const heldBlobs = new Map();       // key -> value
+  const snapHas = (snap, id)=>{ let found = false; if(snap) snap.forEach(d=>{ if(d.id === id) found = true; }); return found; };
+  function blobConfirmed(key){
+    return !!appHolder && (appHolder.server || snapHas(appHolder.snap, key));
+  }
+  function releaseHeldBlobs(snap){
+    if(!heldBlobs.size) return;
+    const docs = new Map(); snap.forEach(d=> docs.set(d.id, d));
+    [...heldBlobs.entries()].forEach(([k, v])=>{
+      heldBlobs.delete(k);
+      if(docs.has(k)){
+        console.warn('[firebase] dropped a save to appdata/' + k + ' — the server already has this document and the saved value was built without it');
+        const raw = joinParts(docs.get(k).data());
+        if(raw != null) window.__ssCache[k] = raw;
+        announceRemote(k);   // modules re-read the real value
+      }else{
+        window.__ssPersist(k, v);
+      }
+    });
+    paint();
+  }
+
+  // Every collection has now heard from the server: remember that this device
+  // holds a full copy (next start may open from cache), and run the one-time
+  // legacy migration — only now, so it sees what the SERVER has.
+  async function serverIn(gen, appH){
+    if(serverInGen === gen) return;
+    serverInGen = gen;
+    clearSyncTimers();
+    syncWait = null;
+    paint();
+    if(persistentCache && syncFlagKey()){ try{ localStorage.setItem(syncFlagKey(), '1'); }catch(e){} }
+    console.info('[firebase] all collections in from the server');
+    for(const key of ITEM_COLLS){
+      let legacy = null;
+      appH.snap.forEach(d=>{ if(d.id === key) legacy = joinParts(d.data()); });
+      if(legacy == null) continue;
+      try{
+        if(LAZY.has(key)){
+          // Not loaded at start — ask the server whether it already has records.
+          const probe = await fsMod.getDocs(fsMod.query(fsMod.collection(db, key), fsMod.limit(1)));
+          if(!probe.empty) continue;
+        }else{
+          let arr; try{ arr = JSON.parse(window.__ssCache[key] || '[]'); }catch(e){ arr = []; }
+          if(Array.isArray(arr) && arr.length) continue;
+        }
+        const migrated = await migrateLegacyBlob(key, legacy);
+        if(gen !== hydrateGen) return;
+        if(migrated != null && !LAZY.has(key)){
+          window.__ssCache[key] = migrated;
+          if(typeof window.__rebuildItemSnaps === 'function') window.__rebuildItemSnaps();
+          announceRemote(key);
+        }
+      }catch(e){ console.warn('[firebase] legacy migration failed for ' + key, e); }
+    }
   }
   /* ---- server counter (bill numbers) ----
      counters/<name> = { n, at }. A Firestore TRANSACTION runs against the
@@ -310,17 +433,77 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
     return Promise.race([run, new Promise((_, rej)=> setTimeout(()=> rej(new Error('counter timeout')), 10000))]);
   };
 
-  window.__stopLiveSync = ()=>{ unsubs.splice(0).forEach(u=>{ try{ u(); }catch(e){} }); };
+  /* ---- collections loaded on demand (window.__LAZY_COLLECTIONS) ----
+     The edit-history logs are not read at start. A page that shows one calls
+     __loadLazy(key, fromMs): every record whose document `at` (write time, in
+     ms) is ≥ fromMs is read and kept live; 0 = everything. A record's document
+     is written at or after the moment it describes, so "at ≥ from" never misses
+     a record dated on/after `from`. Asking for an earlier `from` replaces the
+     listener with a wider one. Records are merged into the cache with
+     __mergeRemoteItems (store.js), which also protects a module still holding
+     its older array from deleting them on its next save. */
+  const lazy = new Map();            // key -> { from, unsub, promise, done }
+  const LAZY_SERVER_WAIT_MS = 8000;  // offline: settle for what the cache has
+  window.__lazyLoadedFrom = (key)=>{ const s = lazy.get(key); return (s && s.done) ? s.from : null; };
+  window.__loadLazy = async function(key, fromMs){
+    fromMs = Math.max(0, Number(fromMs) || 0);
+    if(!db) await ready;
+    if(!db || !LAZY.has(key)) return;
+    const cur = lazy.get(key);
+    if(cur && cur.from <= fromMs) return cur.promise;
+    if(cur && cur.unsub){ try{ cur.unsub(); }catch(e){} }
+    const gen = hydrateGen;
+    const st = { from: fromMs, unsub: null, done: false, promise: null };
+    lazy.set(key, st);
+    st.promise = new Promise((resolve)=>{
+      let settled = false;
+      const finish = ()=>{ if(settled) return; settled = true; st.done = true; resolve(); };
+      const timer = setTimeout(finish, LAZY_SERVER_WAIT_MS);
+      const col = fsMod.collection(db, key);
+      const q = fromMs > 0 ? fsMod.query(col, fsMod.where('at', '>=', fromMs)) : col;
+      st.unsub = fsMod.onSnapshot(q, { includeMetadataChanges: true }, (snap)=>{
+        if(gen !== hydrateGen || lazy.get(key) !== st) return;
+        const ups = [], rm = [];
+        snap.docChanges().forEach(c=>{
+          if(localBusy(ITEM_PREFIX + key + ITEM_SEP + c.doc.id)) return;   // this device's edit wins until sent
+          if(c.type === 'removed'){ rm.push(c.doc.id); return; }
+          const raw = joinParts(c.doc.data());
+          if(raw != null) ups.push(raw);
+        });
+        if((ups.length || rm.length) && typeof window.__mergeRemoteItems === 'function' && window.__mergeRemoteItems(key, ups, rm)) announceRemote(key);
+        if(!snap.metadata.fromCache){ clearTimeout(timer); finish(); }
+      }, (err)=>{
+        console.warn('[firebase] loading ' + key + ' failed', err);
+        clearTimeout(timer); finish();
+      });
+    });
+    return st.promise;
+  };
+
+  window.__stopLiveSync = ()=>{
+    unsubs.splice(0).forEach(u=>{ try{ u(); }catch(e){} });
+    lazy.forEach(s=>{ try{ if(s.unsub) s.unsub(); }catch(e){} });
+    lazy.clear();
+  };
 
   // onProgress(done, total) is optional — auth.js uses it for the loading screen.
+  // Resolves true once the cache is filled and the app may render and save:
+  //   • a device that has loaded everything from the server before opens from
+  //     its on-disk cache right away (works offline; Firestore queues writes);
+  //   • any other device waits for the server — no fallback to empty data.
+  // Resolves false on failure / timeout (auth.js shows the error + "ลองใหม่").
   window.__hydrateStore = async function(onProgress){
+    const gen = ++hydrateGen;
     try{
       if(!db) await ready;
-      if(!db) return;
-      if(!signedIn){ console.info('[firebase] not signed in yet — skipping hydrate'); return; }
-      window.__stopLiveSync();   // a re-hydrate (new sign-in) starts fresh listeners
+      if(!db) throw new Error('Firestore not ready');
+      if(!signedIn) throw new Error('not signed in yet');
+      if(gen !== hydrateGen) return false;
+      window.__stopLiveSync();   // a re-hydrate (new sign-in / retry) starts fresh listeners
+      window.__ssHydrated = false;
+      clearSyncTimers(); syncWait = null;
       const t0 = performance.now();
-      const keys = [...ITEM_COLLS];
+      const keys = [...ITEM_COLLS].filter(k=> !LAZY.has(k));
       const total = keys.length + 1;
       let done = 0;
       const tick = ()=>{ done++; if(typeof onProgress === 'function'){ try{ onProgress(done, total); }catch(e){} } };
@@ -335,45 +518,61 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
       };
 
       // All collections in parallel; each listener stays open afterwards.
-      const appdataP = listen(fsMod.collection(db, 'appdata'), onRemoteBlobs).then(snap=>{ tick(); return snap; });
-      const itemsP = Promise.all(keys.map(key=>
-        listen(fsMod.collection(db, key), (ch)=> onRemoteItems(key, ch)).then(snap=>{ tick(); return toArrStr(snap); })
-      ));
-      const [snap, itemStrs] = await Promise.all([appdataP, itemsP]);
+      let applied = false;
+      const holders = [];
+      const checkServer = ()=>{
+        if(gen === hydrateGen && applied && holders.length === total && holders.every(h=> h.server)) serverIn(gen, appH);
+      };
+      const appH = watch(fsMod.collection(db, 'appdata'), gen, onRemoteBlobs, (snap)=>{ releaseHeldBlobs(snap); checkServer(); });
+      appHolder = appH;
+      holders.push(appH);
+      keys.forEach(key=> holders.push(watch(fsMod.collection(db, key), gen, (ch)=> onRemoteItems(key, ch), checkServer)));
+      await Promise.all(holders.map(h=> h.ready.then(()=> tick())));
+      if(gen !== hydrateGen) return false;
 
-      // 1) whole-blob keys (config, base-app data) from appdata/*
-      const next = {};
-      const legacyBlobs = {};
-      snap.forEach(d=>{
-        const raw = joinParts(d.data());
-        if(raw == null) return;
-        if(ITEM_COLLS.has(d.id)) legacyBlobs[d.id] = raw;  // an item collection not yet migrated
-        else next[d.id] = raw;
-      });
-
-      // 2) item collections: per-record docs, migrating any legacy blob first
-      for(let i = 0; i < keys.length; i++){
-        const key = keys[i];
-        let arrStr = itemStrs[i];
-        let arr; try{ arr = JSON.parse(arrStr); }catch(e){ arr = []; }
-        if((!arr || !arr.length) && legacyBlobs[key]){
-          const migrated = await migrateLegacyBlob(key, legacyBlobs[key]);
-          if(migrated != null) arrStr = migrated;
-        }
-        next[key] = arrStr;
+      // Open from the cache only on a device that has had a full server load
+      // before (and whose cache isn't empty). Otherwise wait for the server.
+      const flag = syncFlagKey();
+      let warm = false;
+      try{ warm = persistentCache && !!flag && localStorage.getItem(flag) === '1' && !appH.snap.empty; }catch(e){}
+      if(!warm && !holders.every(h=> h.server)){
+        await waitAllServer(holders, onProgress);
+        if(gen !== hydrateGen) return false;
       }
-      console.info('[firebase] hydrate took ' + Math.round(performance.now() - t0) + ' ms (live sync on)');
+
+      // 1) whole-blob keys (config, base-app data) from appdata/*  — an item
+      //    collection still sitting there as a legacy blob is skipped here and
+      //    migrated in serverIn once the server copy is known.
+      const next = {};
+      appH.snap.forEach(d=>{
+        if(ITEM_COLLS.has(d.id)) return;
+        const raw = joinParts(d.data());
+        if(raw != null) next[d.id] = raw;
+      });
+      // 2) item collections: per-record docs; on-demand ones start empty
+      keys.forEach((key, i)=>{ next[key] = toArrStr(holders[i + 1].snap); });
+      LAZY.forEach(key=>{ next[key] = '[]'; });
 
       // Replace in place — store.js holds a reference to this object.
       Object.keys(window.__ssCache).forEach(k=> delete window.__ssCache[k]);
       Object.assign(window.__ssCache, next);
-      // Re-base each device snapshot to what we just loaded, then open the gate.
+      // Re-base each device snapshot to what we just loaded, then open writes.
       if(typeof window.__rebuildItemSnaps === 'function') window.__rebuildItemSnaps();
+      holders.forEach(h=> h.live = true);   // later snapshots now flow through live sync
+      applied = true;
       window.__ssHydrated = true;
-      console.info('[firebase] hydrated ' + Object.keys(next).length + ' keys (item-aware)');
+      const fromCache = holders.filter(h=> !h.server).length;
+      console.info('[firebase] hydrate took ' + Math.round(performance.now() - t0) + ' ms, ' + Object.keys(next).length + ' keys' +
+        (fromCache ? ' (' + fromCache + ' collections from the on-disk cache — server not reached yet)' : ''));
+      if(fromCache){
+        syncTimers.push(setTimeout(()=>{ if(gen === hydrateGen && serverInGen !== gen){ syncWait = 'offline'; paint(); } }, SYNC_NOTE_MS));
+      }
+      checkServer();
+      return true;
     }catch(e){
       console.error('[firebase] hydrate failed', e);
-      setStatus('bad', 'อ่านข้อมูลจาก Firebase ไม่สำเร็จ — ลองรีเฟรช', ()=> location.reload());
+      if(gen === hydrateGen) window.__stopLiveSync();
+      return false;
     }
   };
 
@@ -491,6 +690,23 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
       setStatus('bad', 'ยังไม่ได้เชื่อม Firebase — ข้อมูลจะไม่ถูกบันทึก', ()=> location.reload());
       return;
     }
+    // Nothing is loaded yet (between sign-in and the end of hydrate): there is
+    // no data a save could be based on. Item collections are stopped in store.js.
+    if(!window.__ssHydrated){
+      const label = key.indexOf(ITEM_PREFIX) === 0 ? key.slice(ITEM_PREFIX.length).split(ITEM_SEP)[0] : key;
+      if(typeof window.logAppError === 'function')
+        window.logAppError('ยังโหลดข้อมูลไม่เสร็จ — รายการนี้ยังไม่ถูกบันทึก กรุณารอสักครู่แล้วลองใหม่ (' + label + ')', new Error('write before hydrate'));
+      return;
+    }
+    // An appdata document this device has never seen, and the server hasn't
+    // answered yet: hold the save until we know whether the document exists.
+    if(key.indexOf(ITEM_PREFIX) !== 0 && !blobConfirmed(key)){
+      if(timers.has(key)){ clearTimeout(timers.get(key)); timers.delete(key); }
+      pending.delete(key);
+      heldBlobs.set(key, value);
+      paint();
+      return;
+    }
     pending.set(key, value);
     paint();
     if(timers.has(key)) clearTimeout(timers.get(key));
@@ -508,7 +724,7 @@ if(window.APP_MODE !== 'firebase' || !window.FIREBASE_CONFIG){
   // genuinely unsaved, say so instead of losing it silently.
   window.addEventListener('beforeunload', (e)=>{
     timers.forEach((t, k)=>{ clearTimeout(t); flush(k); });
-    if(failed.size || inFlight || pending.size){
+    if(failed.size || inFlight || pending.size || heldBlobs.size){
       e.preventDefault();
       e.returnValue = '';
       return '';

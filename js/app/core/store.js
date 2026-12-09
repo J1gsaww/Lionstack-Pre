@@ -121,6 +121,44 @@ window.__applyRemoteItem = function(key, id, raw){
   return true;
 };
 
+// Bulk version of __applyRemoteItem, for collections loaded on demand (the
+// edit-history logs — firebase-config.js __loadLazy). `upserts` are raw JSON
+// strings, `removedIds` record ids. Cache and snapshot move together, and each
+// record is marked stale so a module still holding its older array can't
+// delete or overwrite it on its next save. Returns true if anything changed.
+window.__mergeRemoteItems = function(key, upserts, removedIds){
+  let arr;
+  try{ arr = JSON.parse(window.__ssCache[key] || '[]'); }catch(e){ arr = []; }
+  if(!Array.isArray(arr)) arr = [];
+  const idx = new Map();
+  arr.forEach((x, i)=>{ if(x && x.id != null) idx.set(String(x.id), i); });
+  const snap = __itemSnap[key] || (__itemSnap[key] = new Map());
+  const stale = __remoteStale[key] || (__remoteStale[key] = new Map());
+  const mark = (sid, i)=>{ if(!stale.has(sid)) stale.set(sid, i != null ? JSON.stringify(arr[i]) : null); };
+  let changed = false;
+  (removedIds || []).forEach(id=>{
+    const sid = String(id), i = idx.get(sid);
+    if(i == null) return;
+    mark(sid, i);
+    snap.delete(arr[i].id);
+    arr[i] = undefined; idx.delete(sid);
+    changed = true;
+  });
+  (upserts || []).forEach(raw=>{
+    let rec; try{ rec = JSON.parse(raw); }catch(e){ return; }
+    if(!rec || rec.id == null) return;
+    const sid = String(rec.id), json = JSON.stringify(rec), i = idx.get(sid);
+    if(i != null && JSON.stringify(arr[i]) === json) return;
+    mark(sid, i);
+    if(i != null) arr[i] = rec; else { idx.set(sid, arr.length); arr.push(rec); }
+    snap.set(rec.id, json);
+    changed = true;
+  });
+  if(!changed) return false;
+  window.__ssCache[key] = JSON.stringify(arr.filter(x=> x !== undefined));
+  return true;
+};
+
 // Diff `arr` against this device's snapshot for `key` and persist only the
 // records that changed. Returns arr unchanged (callers expect their value back).
 function __setItemCollection(key, arr){

@@ -60,7 +60,35 @@ function loadingProgress(done, total){
 function hideLoading(){
   const el = document.getElementById('appLoading');
   if(el) el.style.display = 'none';
+  const err = document.getElementById('appLoadingRetry'); if(err) err.remove();
+  const spin = el && el.querySelector('.app-loading-spin'); if(spin) spin.style.display = '';
 }
+// Loading failed or timed out: say so on the loading screen and offer
+// "ลองใหม่" instead of leaving the spinner turning forever.
+function showLoadError(text, onRetry){
+  showLoading(text, '');
+  const el = document.getElementById('appLoading');
+  if(!el) return;
+  const spin = el.querySelector('.app-loading-spin'); if(spin) spin.style.display = 'none';
+  const card = el.querySelector('.app-loading-card') || el;
+  let btn = document.getElementById('appLoadingRetry');
+  if(!btn){
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'appLoadingRetry';
+    btn.className = 'btn btn-primary';
+    btn.textContent = 'ลองใหม่';
+    card.appendChild(btn);
+  }
+  btn.onclick = ()=>{
+    btn.remove();
+    if(spin) spin.style.display = '';
+    onRetry();
+  };
+}
+const withTimeout = (p, ms)=> Promise.race([p, new Promise((_, rej)=> setTimeout(()=> rej(new Error('timeout')), ms))]);
+const AUTH_TIMEOUT_MS = 20000;     // Firebase Auth hasn't said signed-in / signed-out
+const HYDRATE_TIMEOUT_MS = 180000; // safety net — firebase-config.js fails sooner when loading stops progressing
 
 function enterApp(label){
   hideLoading();
@@ -323,12 +351,8 @@ function stageEmployeeGate(signOut, auth, user){
 }
 
 function fbFatal(msg){
-  const errEl = document.getElementById('loginError');
-  showLogin();
-  loginHint('');
-  if(errEl){ errEl.textContent = msg; errEl.style.display = 'block'; }
-  const form = document.getElementById('loginForm');
-  if(form) form.querySelectorAll('input,button').forEach(el=> el.disabled = true);
+  // The SDK must be fetched again, so "ลองใหม่" reloads the page.
+  showLoadError(msg, ()=> location.reload());
 }
 
 async function initFirebaseAuth(){
@@ -349,10 +373,31 @@ async function initFirebaseAuth(){
   const { signInWithEmailAndPassword, onAuthStateChanged, signOut } =
     window.__fbAuthMod || await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js");
 
-  onAuthStateChanged(auth, async (user)=>{
-    if(user){
+  let authAnswered = false;
+  setTimeout(()=>{
+    if(!authAnswered) showLoadError('เชื่อมต่อระบบเข้าสู่ระบบไม่ได้ — ตรวจอินเทอร์เน็ตแล้วกดลองใหม่', ()=> location.reload());
+  }, AUTH_TIMEOUT_MS);
+
+  // Download the company data; on failure/timeout show the error + "ลองใหม่"
+  // (which runs the download again); resolves only once it has succeeded.
+  const loadCompany = ()=> new Promise((resolve)=>{
+    const attempt = async ()=>{
       showLoading('กำลังโหลดข้อมูลบริษัท…', '');
-      if(window.__hydrateStore) await window.__hydrateStore(loadingProgress);   // rules need the session
+      let ok = true;
+      if(window.__hydrateStore){
+        try{ ok = (await withTimeout(window.__hydrateStore(loadingProgress), HYDRATE_TIMEOUT_MS)) !== false; }   // rules need the session
+        catch(e){ console.error('[auth] loading company data timed out', e); ok = false; }
+      }
+      if(ok) resolve(true);
+      else showLoadError('โหลดข้อมูลบริษัทไม่สำเร็จ — ตรวจอินเทอร์เน็ตแล้วกดลองใหม่', attempt);
+    };
+    attempt();
+  });
+
+  onAuthStateChanged(auth, async (user)=>{
+    authAnswered = true;
+    if(user){
+      await loadCompany();
       // Developer is unlocked ONLY when the unlocking email is the dev's.
       // The shared/central account (and any other) falls through to the
       // ordinary employee gate — no Dev button, no Dev role.

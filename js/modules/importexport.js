@@ -226,9 +226,15 @@
   }
 
   /* ---------------- helpers ---------------- */
+  // Edit-history logs are loaded on demand (window.__LAZY_COLLECTIONS); export /
+  // import must see ALL of a log, not just what a page has loaded so far.
+  async function loadFull(key){
+    if(typeof window.__loadLazy === 'function' && window.__LAZY_COLLECTIONS && window.__LAZY_COLLECTIONS.has(key)) await window.__loadLazy(key, 0);
+  }
   async function readSheets(id){
     const out = [];
     for(const sh of sheetsOf(id)){
+      await loadFull(sh.key);
       out.push({ ...sh, value: await window.Store.get(sh.key) });
     }
     return out;
@@ -425,6 +431,7 @@
       if(!ws) continue;                                  // sheet simply not in the file
       const aoa = XLSX.utils.sheet_to_json(ws, { header:1, defval:'' });
       const header = (aoa[0] || []).map(h=> String(h).trim()).filter(h=> h !== '');
+      await loadFull(sh.key);
       const currentValue = await window.Store.get(sh.key);
       const current = sheetRows(currentValue, sh.kind, false).fields;
       const expected = current.length ? current : Object.keys(metaTypes[sh.name] || {});
@@ -689,6 +696,7 @@
       try{
         for(const sh of wizPicked()){
           const records = sh.mode === 'json' ? (sh.records || []) : recsFromRows(sh.header, sh.types, sh.rows);
+          await loadFull(sh.key);
           const current = await window.Store.get(sh.key);
           const out = upsertInto(current, records, sh.imp, sh.mode);
           await window.Store.set(sh.key, out.value);
