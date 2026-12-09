@@ -4563,7 +4563,7 @@
           <button class="btn btn-primary" id="prodAdd">${esc(T('prod.add'))}</button>
         </div>
         <div class="art-table-wrap prod-scroll">
-          <table class="art-table prod-table" id="prodTable">
+          <table class="art-table prod-table" id="prodTable" data-no-pager>
             <thead><tr>
               <th>${esc(T('prod.image'))}</th><th>${esc(T('prod.sku'))}</th><th>${esc(T('prod.name'))}</th>
               <th class="num">${esc(T('prod.cost'))}</th><th class="num">${esc(T('prod.price'))}</th>
