@@ -1293,7 +1293,10 @@
     // Daily: the picked day. Month: the last day counted (today, or the month's end).
     const d = dashView === 'day' ? +day.slice(8, 10) : (isNow ? +today.slice(8, 10) : daysInMonth);
     const inPeriod = (o)=> dashView === 'day' ? o.date === day : (o.date.slice(0, 7) === mk && o.date <= today);
-    const list = orders.filter(o=> o && typeof o.date === 'string' && inPeriod(o)).map(computeOrder);
+    const periodOrders = orders.filter(o=> o && typeof o.date === 'string' && inPeriod(o));
+    const list = periodOrders.map(computeOrder);
+    // Profit per bill comes from finBill: the same figure as "profit after fees" on COGS Tracking.
+    const billProfit = periodOrders.reduce((s, o)=> s + finBill(o).net, 0);
 
     let total = 0, received = 0, pending = 0, pendingBills = 0;
     const prod = {}, chan = {};
@@ -1349,7 +1352,7 @@
     })).sort((a, b)=> b.amount - a.amount);
 
     return { today, day, mk, isNow, y, m, d, daysInMonth, bills: list.length, total, received, pending, pendingBills, products: topProducts, channels, daily,
-             expTotal, expCount: oxRows.length, expenses };
+             expTotal, expCount: oxRows.length, expenses, billProfit, netProfit: billProfit - expTotal };
   }
   function products_byId(id){ return products.find(p=> p.id === id) || null; }
 
@@ -1396,6 +1399,7 @@
     const maxCh = Math.max(0, ...D.channels.map(c=> c.amount)) || 1;
     const maxExp = Math.max(0, ...D.expenses.map(x=> x.amount)) || 1;
     const empty = `<p class="dash-empty">${esc(T('dash.noSales'))}</p>`;
+    const profitCard = (label, v)=> `<div class="dash-card dash-stat"><span>${esc(label)}</span><b${Math.round(v) < 0 ? ' class="dash-loss"' : ''}>${Math.round(v) < 0 ? '-' : ''}฿${dashMoney(Math.abs(v))}</b></div>`;
 
     container.innerHTML = `
       <div class="dash">
@@ -1435,6 +1439,11 @@
             <div class="dash-card dash-stat"><span>${esc(T('dash.avg'))}</span><b>฿${dashMoney(avg)}</b></div>
             <div class="dash-card dash-stat"><span>${esc(T('dash.pendingBills'))}</span><b>${esc(T('dash.bills').replace('{n}', D.pendingBills))}</b></div>
           </div>
+        </div>
+
+        <div class="dash-profit">
+          ${profitCard(T('dash.billProfit'), D.billProfit)}
+          ${profitCard(T('dash.netProfit'), D.netProfit)}
         </div>
 
         <section class="dash-card dash-section">
@@ -6202,6 +6211,7 @@
       'dash.max': 'สูงสุด', 'dash.top': 'สินค้าขายดี', 'dash.channels': 'แยกตามช่องทาง', 'dash.qty': '{n} ชิ้น',
       'dash.noSales': 'ยังไม่มียอดขายในช่วงนี้', 'dash.noChannel': 'ไม่ระบุช่องทาง',
       'dash.expenses': 'รายจ่าย', 'dash.entries': '{n} รายการ', 'dash.noExpenses': 'ยังไม่มีรายจ่ายในช่วงนี้',
+      'dash.billProfit': 'กำไรจากบิล', 'dash.netProfit': 'กำไรหลังหักรายจ่าย',
       'dash.expNote': 'จาก Operational Expense · ไม่รวมเงินเดือน (Payroll)',
       'delete': 'ลบ', 'edit': 'แก้ไข', 'save': 'บันทึก', 'cancel': 'ยกเลิก',
       'exp.from': 'จากวันที่', 'exp.to': 'ถึงวันที่', 'exp.tag': 'ป้ายกำกับ', 'exp.all': 'ทั้งหมด',
@@ -6292,6 +6302,7 @@
       'dash.max': 'Peak', 'dash.top': 'Best sellers', 'dash.channels': 'By channel', 'dash.qty': '{n} pcs',
       'dash.noSales': 'No sales in this period yet', 'dash.noChannel': 'No channel set',
       'dash.expenses': 'Expenses', 'dash.entries': '{n} entries', 'dash.noExpenses': 'No expenses in this period yet',
+      'dash.billProfit': 'Profit from bills', 'dash.netProfit': 'Profit after expenses',
       'dash.expNote': 'From Operational Expense · payroll not included',
       'delete': 'Delete', 'edit': 'Edit', 'save': 'Save', 'cancel': 'Cancel',
       'exp.from': 'From', 'exp.to': 'To', 'exp.tag': 'Tag', 'exp.all': 'All',

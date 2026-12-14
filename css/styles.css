@@ -2703,6 +2703,8 @@ tr.ox-editing{ background:rgba(224,161,0,0.07); }
   .dash-stat{ flex:1; padding:20px 24px; display:flex; flex-direction:column; justify-content:center; gap:6px; }
   .dash-stat span{ font-size:14px; color:var(--c-muted); }
   .dash-stat b{ font-size:28px; }
+  .dash-stat b.dash-loss{ color:var(--c-danger); }
+  .dash-profit{ display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:20px; }
 
   .dash-section{ padding:24px 28px; display:flex; flex-direction:column; gap:14px; min-width:0; }
   .dash-section h2{ font-size:19px; }
@@ -2748,6 +2750,7 @@ tr.ox-editing{ background:rgba(224,161,0,0.07); }
     .dash-hero-grid b{ font-size:20px; }
     .dash-key{ font-size:13px; }
     .dash-side{ flex:none; display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; }
+    .dash-profit{ gap:12px; }
     .dash-stat{ padding:14px; border-radius:16px; gap:4px; }
     .dash-stat span{ font-size:13px; }
     .dash-stat b{ font-size:20px; }
@@ -2782,7 +2785,7 @@ tr.ox-editing{ background:rgba(224,161,0,0.07); }
   @media (max-width: 820px){
     .dash-pair{ display:contents; }
     .dash-head{ order:1; }
-    .dash-top{ order:2; }
+    .dash-top, .dash-profit{ order:2; }
     .dash-exp{ order:3; }
     .dash > section.dash-section{ order:4; }          /* daily chart */
     .dash-pair > .dash-section{ order:5; }
