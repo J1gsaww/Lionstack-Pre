@@ -1254,9 +1254,27 @@
        - received / outstanding / bills still owing: pendingOf + isPaidOrder,
          the same rules the accounting pages use
        - channels: the bill's "Sold via Platform"
-     The daily chart always shows the whole current month; everything else
-     follows the Today / This month switch. */
+     Everything follows the Daily / Month switch and the day or month picked in
+     the bar under it. The daily chart shows the whole month of that pick. */
   let dashView = 'month';
+  let dashDay = '';            // picked day 'YYYY-MM-DD'; '' = today
+  let dashMonth = '';          // picked month 'YYYY-MM';  '' = the current month
+  let dashPickYear = 0;        // year shown in the open month picker; 0 = closed
+  function dashReset(){ dashDay = ''; dashMonth = ''; dashPickYear = 0; }
+  const dashToday = ()=> (typeof window.localIso === 'function') ? window.localIso() : new Date().toISOString().slice(0, 10);
+  // Move the picked day / month. The future is never reachable.
+  function dashPick(val){
+    const today = dashToday();
+    if(dashView === 'day') dashDay = (!val || val >= today) ? '' : val;
+    else dashMonth = (!val || val >= today.slice(0, 7)) ? '' : val;
+    dashPickYear = 0;
+  }
+  function dashStep(n){
+    const today = dashToday();
+    const [y, m, d] = (dashView === 'day' ? (dashDay || today) : (dashMonth || today.slice(0, 7)) + '-01').split('-').map(Number);
+    const to = new Date(dashView === 'day' ? Date.UTC(y, m - 1, d + n) : Date.UTC(y, m - 1 + n, 1));
+    dashPick(to.toISOString().slice(0, dashView === 'day' ? 10 : 7));
+  }
   const DASH_MON_TH = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
   const DASH_MON_EN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const DASH_MONF_TH = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
@@ -1266,11 +1284,15 @@
   const dashMoney = (n)=> Math.round(n || 0).toLocaleString('en-US');
 
   function dashData(){
-    const today = (typeof window.localIso === 'function') ? window.localIso() : new Date().toISOString().slice(0, 10);
-    const mk = today.slice(0, 7);
-    const y = +today.slice(0, 4), m = +today.slice(5, 7), d = +today.slice(8, 10);
+    const today = dashToday();
+    const day = dashDay || today;                                  // the picked day (daily mode)
+    const mk = dashView === 'day' ? day.slice(0, 7) : (dashMonth || today.slice(0, 7));
+    const isNow = dashView === 'day' ? day === today : mk === today.slice(0, 7);
+    const y = +mk.slice(0, 4), m = +mk.slice(5, 7);
     const daysInMonth = new Date(y, m, 0).getDate();
-    const inPeriod = (o)=> dashView === 'day' ? o.date === today : (o.date.slice(0, 7) === mk && o.date <= today);
+    // Daily: the picked day. Month: the last day counted (today, or the month's end).
+    const d = dashView === 'day' ? +day.slice(8, 10) : (isNow ? +today.slice(8, 10) : daysInMonth);
+    const inPeriod = (o)=> dashView === 'day' ? o.date === day : (o.date.slice(0, 7) === mk && o.date <= today);
     const list = orders.filter(o=> o && typeof o.date === 'string' && inPeriod(o)).map(computeOrder);
 
     let total = 0, received = 0, pending = 0, pendingBills = 0;
@@ -1300,7 +1322,7 @@
     const channels = Object.keys(chan).map(k=> ({ name: k ? dispName('platforms', k) : T('dash.noChannel'), amount: chan[k] }))
       .sort((a, b)=> b.amount - a.amount);
 
-    // Daily bars: every bill dated in the current month, whatever the switch says.
+    // Daily bars: every bill dated in the picked month (or the picked day's month).
     const daily = new Array(daysInMonth).fill(0);
     orders.forEach(o=>{
       if(!o || typeof o.date !== 'string' || o.date.slice(0, 7) !== mk) return;
@@ -1326,7 +1348,7 @@
       amount: oxCat[k], color: opexCatColor(k)
     })).sort((a, b)=> b.amount - a.amount);
 
-    return { today, y, m, d, daysInMonth, bills: list.length, total, received, pending, pendingBills, products: topProducts, channels, daily,
+    return { today, day, mk, isNow, y, m, d, daysInMonth, bills: list.length, total, received, pending, pendingBills, products: topProducts, channels, daily,
              expTotal, expCount: oxRows.length, expenses };
   }
   function products_byId(id){ return products.find(p=> p.id === id) || null; }
@@ -1336,17 +1358,36 @@
     const en = (window.appLang && window.appLang()) === 'en';
     const D = dashData();
     const monS = (en ? DASH_MON_EN : DASH_MON_TH)[D.m - 1];
-    const dow = new Date(D.y, D.m - 1, D.d).getDay();
+    const [ty, tm, td] = D.today.split('-').map(Number);          // the line above the title is always today
+    const dow = new Date(ty, tm - 1, td).getDay();
     const dateLine = en
-      ? `${DASH_DOW_EN[dow]} ${D.d} ${DASH_MONF_EN[D.m - 1]} ${D.y}`
-      : `${DASH_DOW_TH[dow]} ${D.d} ${DASH_MONF_TH[D.m - 1]} ${D.y + 543}`;
-    const periodLabel = dashView === 'day' ? T('dash.today') : (D.d === 1 ? `1 ${monS}` : `1–${D.d} ${monS}`);
+      ? `${DASH_DOW_EN[dow]} ${td} ${DASH_MONF_EN[tm - 1]} ${ty}`
+      : `${DASH_DOW_TH[dow]} ${td} ${DASH_MONF_TH[tm - 1]} ${ty + 543}`;
+    const isDay = dashView === 'day';
+    const yearTxt = (n)=> en ? n : n + 543;
+    const pickLabel = isDay ? `${D.d} ${monS} ${yearTxt(D.y)}` : `${(en ? DASH_MONF_EN : DASH_MONF_TH)[D.m - 1]} ${yearTxt(D.y)}`;
+    // Highlighted bar: the picked day, or today when looking at the current month.
+    const hiDay = (isDay || D.isNow) ? D.d : 0;
+    const hiLegend = hiDay ? `<span><i class="dash-dot dash-dot-today"></i>${esc(isDay ? `${D.d} ${monS}` : T('dash.today'))}</span>` : '';
+    const monthPop = (!isDay && dashPickYear) ? `
+            <div class="dash-mpop" role="dialog" aria-label="${esc(T('dash.pickMonth'))}">
+              <div class="dash-mpop-head">
+                <button type="button" data-dash-year="-1" aria-label="${esc(T('dash.prevYear'))}">‹</button>
+                <b>${yearTxt(dashPickYear)}</b>
+                <button type="button" data-dash-year="1" aria-label="${esc(T('dash.nextYear'))}" ${dashPickYear >= ty ? 'disabled' : ''}>›</button>
+              </div>
+              <div class="dash-mpop-grid">${(en ? DASH_MON_EN : DASH_MON_TH).map((name, i)=>{
+                const k = dashPickYear + '-' + String(i + 1).padStart(2, '0');
+                return `<button type="button" data-dash-month="${k}" class="${k === D.mk ? 'active' : ''}" ${k > D.today.slice(0, 7) ? 'disabled' : ''}>${esc(name)}</button>`;
+              }).join('')}</div>
+            </div>` : '';
+    const periodLabel = isDay ? `${D.d} ${monS}` : (D.d === 1 ? `1 ${monS}` : `1–${D.d} ${monS}`);
     const rPct = D.total > 0 ? Math.max(0, Math.min(100, D.received / D.total * 100)) : 0;
     const avg = D.bills ? D.total / D.bills : 0;
     const maxDay = Math.max(0, ...D.daily);
     const bars = D.daily.map((v, i)=>{
       const day = i + 1;
-      const cls = day === D.d ? 'is-today' : (v > 0 ? 'has-sales' : 'is-empty');
+      const cls = day === hiDay ? 'is-today' : (v > 0 ? 'has-sales' : 'is-empty');
       const h = (v > 0 && maxDay > 0) ? Math.max(2, v / maxDay * 100) : 0;
       return `<div class="dash-bar ${cls}" style="height:${h ? 'max(4px, ' + h.toFixed(2) + '%)' : '4px'}" title="${day} ${esc(monS)} · ฿${dashMoney(v)}"></div>`;
     }).join('');
@@ -1363,9 +1404,17 @@
             <span class="dash-date">${esc(dateLine)}</span>
             <h1>${esc(T('dash.title'))}</h1>
           </div>
+          <div class="dash-ctrl">
           <div class="dash-tabs" role="tablist" aria-label="${esc(T('dash.period'))}">
-            <button type="button" role="tab" data-dash-view="day" aria-selected="${dashView === 'day'}" class="${dashView === 'day' ? 'active' : ''}">${esc(T('dash.today'))}</button>
+            <button type="button" role="tab" data-dash-view="day" aria-selected="${dashView === 'day'}" class="${dashView === 'day' ? 'active' : ''}">${esc(T('dash.day'))}</button>
             <button type="button" role="tab" data-dash-view="month" aria-selected="${dashView === 'month'}" class="${dashView === 'month' ? 'active' : ''}">${esc(T('dash.month'))}</button>
+          </div>
+          <div class="dash-nav">
+            <button type="button" class="dash-nav-step" data-dash-step="-1" aria-label="${esc(T(isDay ? 'dash.prevDay' : 'dash.prevMonth'))}">‹</button>
+            <button type="button" class="dash-nav-label" data-dash-open title="${esc(T(isDay ? 'dash.pickDay' : 'dash.pickMonth'))}">${esc(pickLabel)}</button>
+            <button type="button" class="dash-nav-step" data-dash-step="1" aria-label="${esc(T(isDay ? 'dash.nextDay' : 'dash.nextMonth'))}" ${D.isNow ? 'disabled' : ''}>›</button>
+            ${isDay ? `<input type="date" class="dash-nav-date" value="${D.day}" max="${D.today}" required tabindex="-1" aria-hidden="true">` : monthPop}
+          </div>
           </div>
         </div>
 
@@ -1392,7 +1441,7 @@
           <div class="dash-sec-head">
             <h2>${esc(T('dash.daily'))} · <span class="dash-mon-full">${esc((en ? DASH_MONF_EN : DASH_MONF_TH)[D.m - 1])}</span><span class="dash-mon-short">${esc(monS)}</span></h2>
             <div class="dash-legend dash-legend-top">
-              <span><i class="dash-dot dash-dot-today"></i>${esc(T('dash.today'))}</span>
+              ${hiLegend}
               <span><i class="dash-dot dash-dot-past"></i>${esc(T('dash.past'))}</span>
               <span>${esc(T('dash.max'))} ฿${dashMoney(maxDay)}</span>
             </div>
@@ -1402,7 +1451,7 @@
           <div class="dash-ticks dash-ticks-desk">${ticks([1, 5, 10, 15, 20, 25, last])}</div>
           <div class="dash-ticks dash-ticks-mob">${ticks([1, 8, 15, 22, last])}</div>
           <div class="dash-legend dash-legend-bottom">
-            <span><i class="dash-dot dash-dot-today"></i>${esc(T('dash.today'))}</span>
+            ${hiLegend}
             <span><i class="dash-dot dash-dot-past"></i>${esc(T('dash.past'))}</span>
           </div>
         </section>
@@ -1443,10 +1492,56 @@
     container.querySelectorAll('[data-dash-view]').forEach(b=> b.addEventListener('click', ()=>{
       if(dashView === b.dataset.dashView) return;
       dashView = b.dataset.dashView;
+      dashReset();                     // each mode opens at today / this month
       renderDashboard(container);
     }));
-  }
 
+    // Day / month bar. Redrawing replaces the buttons, so hand the focus back.
+    const redraw = (focusSel)=>{
+      renderDashboard(container);
+      const el = focusSel && container.querySelector(focusSel);
+      if(el && !el.disabled) el.focus();
+    };
+    container.querySelectorAll('[data-dash-step]').forEach(b=> b.addEventListener('click', ()=>{
+      dashStep(+b.dataset.dashStep);
+      redraw(`[data-dash-step="${b.dataset.dashStep}"]`);
+    }));
+    const dateInp = container.querySelector('.dash-nav-date');
+    container.querySelector('[data-dash-open]').addEventListener('click', ()=>{
+      if(dateInp){
+        try{ dateInp.showPicker(); }catch(e){ dateInp.focus(); dateInp.click(); }
+        return;
+      }
+      dashPickYear = dashPickYear ? 0 : D.y;
+      redraw('[data-dash-open]');
+    });
+    if(dateInp) dateInp.addEventListener('change', ()=>{
+      if(!dateInp.value){ dateInp.value = D.day; return; }
+      dashPick(dateInp.value);
+      redraw('[data-dash-open]');
+    });
+    container.querySelectorAll('[data-dash-year]').forEach(b=> b.addEventListener('click', ()=>{
+      dashPickYear += +b.dataset.dashYear;
+      redraw(`[data-dash-year="${b.dataset.dashYear}"]`);
+    }));
+    container.querySelectorAll('[data-dash-month]').forEach(b=> b.addEventListener('click', ()=>{
+      dashPick(b.dataset.dashMonth);
+      redraw('[data-dash-open]');
+    }));
+  }
+  // The month picker closes on a click elsewhere or Escape. Capture phase: it
+  // runs before a click redraws the bar and detaches its own target.
+  function dashClosePicker(){
+    dashPickYear = 0;
+    const pop = document.querySelector('.dash-mpop');
+    if(pop) pop.remove();
+  }
+  document.addEventListener('click', (e)=>{
+    if(dashPickYear && !(e.target.closest && e.target.closest('.dash-nav'))) dashClosePicker();
+  }, true);
+  document.addEventListener('keydown', (e)=>{ if(dashPickYear && e.key === 'Escape') dashClosePicker(); });
+
+  let _dashShownFor = null;            // the navigation this page was last drawn for
   window.registerModule({
     id: 'salesDashboard',
     navLabel: { th: 'ภาพรวมยอดขาย', en: 'Sales Dashboard' },
@@ -1455,7 +1550,12 @@
     async onInit(){ await ensureLoaded(); },
     async onRemoteChange(keys){ await reloadFromRemote(keys); },
     mount(container){ container.innerHTML = `<div class="content"><div id="salesDashboardBody"></div></div>`; },
-    render(){ renderDashboard(document.getElementById('salesDashboardBody')); }
+    render(){
+      // Opening the page starts at today again; a live-sync or language redraw
+      // (same navigation) keeps the day / month being looked at.
+      if(typeof currentView !== 'undefined' && currentView !== _dashShownFor){ _dashShownFor = currentView; dashReset(); }
+      renderDashboard(document.getElementById('salesDashboardBody'));
+    }
   });
 
   window.registerModule(makeStoreModule({ id:'stock',           navLabel:{ th:'จัดการสต๊อก', en:'Stock Management' },  subpages:['products','stockHistory','productHistory'], dataTools:_dataTools }));
@@ -6094,7 +6194,9 @@
     th: {
       'title': 'ระบบจัดการร้านค้า', 'crumb': 'ระบบจัดการร้านค้า',
       'soon': 'กำลังพัฒนาส่วนนี้…',
-      'dash.title': 'ภาพรวมยอดขาย', 'dash.period': 'ช่วงเวลา', 'dash.today': 'วันนี้', 'dash.month': 'เดือนนี้',
+      'dash.title': 'ภาพรวมยอดขาย', 'dash.period': 'ช่วงเวลา', 'dash.today': 'วันนี้', 'dash.day': 'รายวัน', 'dash.month': 'เดือนนี้',
+      'dash.prevDay': 'วันก่อนหน้า', 'dash.nextDay': 'วันถัดไป', 'dash.pickDay': 'เลือกวัน',
+      'dash.prevMonth': 'เดือนก่อนหน้า', 'dash.nextMonth': 'เดือนถัดไป', 'dash.pickMonth': 'เลือกเดือน', 'dash.prevYear': 'ปีก่อนหน้า', 'dash.nextYear': 'ปีถัดไป',
       'dash.total': 'ยอดขายรวม', 'dash.bills': '{n} บิล', 'dash.received': 'ได้รับเงินแล้ว', 'dash.pending': 'ค้างชำระ',
       'dash.avg': 'เฉลี่ยต่อบิล', 'dash.pendingBills': 'บิลที่ยังค้าง', 'dash.daily': 'ยอดขายรายวัน', 'dash.past': 'วันที่ผ่านมา',
       'dash.max': 'สูงสุด', 'dash.top': 'สินค้าขายดี', 'dash.channels': 'แยกตามช่องทาง', 'dash.qty': '{n} ชิ้น',
@@ -6182,7 +6284,9 @@
     en: {
       'title': 'Simple Store Management', 'crumb': 'Store management console',
       'soon': 'This section is coming soon…',
-      'dash.title': 'Sales overview', 'dash.period': 'Period', 'dash.today': 'Today', 'dash.month': 'This month',
+      'dash.title': 'Sales overview', 'dash.period': 'Period', 'dash.today': 'Today', 'dash.day': 'Daily', 'dash.month': 'This month',
+      'dash.prevDay': 'Previous day', 'dash.nextDay': 'Next day', 'dash.pickDay': 'Pick a day',
+      'dash.prevMonth': 'Previous month', 'dash.nextMonth': 'Next month', 'dash.pickMonth': 'Pick a month', 'dash.prevYear': 'Previous year', 'dash.nextYear': 'Next year',
       'dash.total': 'Total sales', 'dash.bills': '{n} bills', 'dash.received': 'Received', 'dash.pending': 'Outstanding',
       'dash.avg': 'Average per bill', 'dash.pendingBills': 'Bills still owing', 'dash.daily': 'Daily sales', 'dash.past': 'Earlier days',
       'dash.max': 'Peak', 'dash.top': 'Best sellers', 'dash.channels': 'By channel', 'dash.qty': '{n} pcs',

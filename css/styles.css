@@ -2662,6 +2662,22 @@ tr.ox-editing{ background:rgba(224,161,0,0.07); }
   .dash-tabs{ display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:4px; background:var(--c-cream); border-radius:14px; padding:4px; width:260px; }
   .dash-tabs button{ min-height:44px; border:0; border-radius:10px; font:inherit; font-size:15px; font-weight:600; cursor:pointer; background:transparent; color:var(--c-muted); }
   .dash-tabs button.active{ background:var(--c-accent); color:var(--c-on-accent); box-shadow:0 1px 3px rgba(0,0,0,0.12); }
+  /* day / month bar under the switch: ‹ [date] › */
+  .dash-ctrl{ display:flex; flex-direction:column; gap:8px; }
+  .dash-nav{ position:relative; display:flex; align-items:center; gap:4px; width:260px; background:var(--c-panel); border:1px solid var(--c-border); border-radius:14px; padding:3px; }
+  .dash-nav button, .dash-mpop button{ min-height:40px; border:0; border-radius:10px; font:inherit; font-weight:600; cursor:pointer; background:transparent; color:var(--c-text); }
+  .dash-nav .dash-nav-step{ width:44px; flex-shrink:0; font-size:22px; line-height:1; }
+  .dash-nav .dash-nav-label{ flex:1; min-width:0; font-size:15px; }
+  .dash-nav button:hover:not(:disabled){ background:var(--c-cream); }
+  .dash-nav button:disabled{ opacity:.3; cursor:not-allowed; }
+  /* only anchors the browser's own calendar; the label button opens it */
+  .dash-nav-date{ position:absolute; left:50%; bottom:0; width:1px; height:1px; padding:0; border:0; opacity:0; pointer-events:none; }
+  .dash-mpop{ position:absolute; top:calc(100% + 6px); left:0; right:0; z-index:30; background:var(--c-panel); border:1px solid var(--c-border); border-radius:14px; padding:8px; box-shadow:0 8px 24px rgba(0,0,0,.18); }
+  .dash-mpop-head{ display:flex; align-items:center; justify-content:space-between; margin-bottom:4px; }
+  .dash-mpop-head button{ width:44px; font-size:22px; line-height:1; }
+  .dash-mpop-grid{ display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:4px; }
+  .dash-mpop-grid button{ font-size:14px; }
+  .dash-nav .dash-mpop-grid button.active{ background:var(--c-accent); color:var(--c-on-accent); }
 
   .dash-top{ display:flex; flex-wrap:wrap; gap:20px; }
   .dash-hero{ flex:2 1 520px; min-width:0; background:var(--c-deep); color:var(--c-on-deep); border-radius:20px; padding:24px 28px; display:flex; flex-direction:column; gap:16px; }
@@ -2721,7 +2737,7 @@ tr.ox-editing{ background:rgba(224,161,0,0.07); }
     .dash-head{ align-items:stretch; flex-direction:column; gap:16px; }
     .dash-date{ font-size:13px; }
     .dash-title h1{ font-size:24px; }
-    .dash-tabs{ width:auto; }
+    .dash-tabs, .dash-nav{ width:auto; }
     .dash-top{ flex-direction:column; gap:16px; }
     .dash-hero{ flex:none; padding:20px; gap:14px; }
     .dash-hero-row{ font-size:14px; }
