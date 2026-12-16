@@ -47,7 +47,7 @@ document.addEventListener('DOMContentLoaded', async ()=>{
   mountModulePages();       // build any module pages before the first navigate
   await initModules();      // let modules warm their own Store-backed state
   renderSidebar();
-  navigateTo({ type:'home' });
+  openLastView();           // the page open before a reload, or home
 
   // --- error badge ---
   document.getElementById('errorBadge').addEventListener('click', (e)=>{

@@ -119,6 +119,72 @@ function showLogin(){
   document.body.classList.remove('jigsaw-theme');
 }
 
+// ---- remembered employee login (this device, until the app's day changes) ----
+// A phone may reload the page at any time, so who is signed in has to survive
+// it. Only the username and the day are kept: never the password, and never the
+// role, which is always read again from the employee record.
+// The key carries the environment because UAT and production can share an origin.
+const EMP_SESSION_KEY = 'lionstack_emp_session_v1_' + (window.APP_ENV || 'local');
+let restoredUsername = null;   // set while the current session came from memory
+
+// Today in the app's time zone. The zone is read from the store here because
+// main.js only applies it after login.
+function appToday(){
+  const p = window.zoneParts(new Date(), window.loadTimezone());
+  return p.year + '-' + String(p.month).padStart(2, '0') + '-' + String(p.day).padStart(2, '0');
+}
+function rememberEmployee(username){
+  try{ localStorage.setItem(EMP_SESSION_KEY, JSON.stringify({ username, day: appToday() })); }
+  catch(e){ console.warn('[auth] could not remember the employee login', e); }
+}
+function forgetEmployee(){
+  restoredUsername = null;
+  try{ localStorage.removeItem(EMP_SESSION_KEY); }catch(e){}
+  if(typeof window.forgetView === 'function') window.forgetView();
+}
+async function findActiveEmployee(username){
+  const list = await window.Store.list('mod_emp_employees');
+  const emp = list.find(e=> e.username === username && e.active);   // same rule as empVerifyPassword
+  return emp ? { username: emp.username, name: emp.name, surname: emp.surname, roleKey: emp.roleKey } : null;
+}
+function enterAsEmployee(emp){
+  window.currentRole = emp.roleKey;
+  window.currentEmployee = emp;
+  enterApp(((emp.name||'') + ' ' + (emp.surname||'')).trim() || emp.username);
+}
+// Call once the employee gate is up and the company data is loaded. Leaves the
+// gate showing when there is nothing valid to restore.
+async function restoreEmployee(){
+  let emp = null;
+  try{
+    const saved = JSON.parse(localStorage.getItem(EMP_SESSION_KEY) || 'null');
+    if(saved && saved.username && saved.day === appToday()) emp = await findActiveEmployee(saved.username);
+  }catch(e){ console.warn('[auth] could not restore the employee login', e); }
+  if(!emp){ forgetEmployee(); return; }
+  restoredUsername = emp.username;
+  enterAsEmployee(emp);
+}
+function endEmployeeSession(){
+  forgetEmployee();
+  window.currentRole = null;
+  window.currentEmployee = null;
+  const passEl = document.getElementById('loginPassword');
+  if(passEl) passEl.value = '';
+  showLogin();
+}
+// The app can open from the on-disk cache before the server answers, so a
+// restored login is checked again when newer employee records arrive.
+window.addEventListener('store-remote-change', async (e)=>{
+  const keys = (e.detail && e.detail.keys) || [];
+  const isRestored = ()=> !!restoredUsername && !!window.currentEmployee && window.currentEmployee.username === restoredUsername;
+  if(!keys.includes('mod_emp_employees') || !isRestored()) return;
+  const emp = await findActiveEmployee(restoredUsername);
+  if(!isRestored()) return;
+  if(!emp){ endEmployeeSession(); return; }
+  window.currentRole = emp.roleKey;
+  window.currentEmployee = emp;
+});
+
 function wireLogout(handler){
   document.querySelectorAll('.logout-btn').forEach(btn=> btn.addEventListener('click', handler));
 }
@@ -148,10 +214,10 @@ function initLocalLogin(){
       try{
         const emp = await window.empVerifyPassword(username, password);
         if(!emp){ showErr('ID หรือรหัสผ่านไม่ถูกต้องค่ะ'); return; }
-        window.currentRole = emp.roleKey;
-        window.currentEmployee = emp;
         if(passEl) passEl.value = '';
-        enterApp(((emp.name||'') + ' ' + (emp.surname||'')).trim() || emp.username);
+        restoredUsername = null;
+        rememberEmployee(emp.username);
+        enterAsEmployee(emp);
       }finally{
         if(submitBtn) submitBtn.disabled = false;
       }
@@ -176,12 +242,7 @@ function initLocalLogin(){
     }
   }
 
-  wireLogout(()=>{
-    window.currentRole = null;
-    window.currentEmployee = null;
-    if(passEl) passEl.value = '';
-    showLogin();
-  });
+  wireLogout(endEmployeeSession);
 }
 
 // ---- FIREBASE: two stages ----------------------------------------------
@@ -394,20 +455,33 @@ async function initFirebaseAuth(){
     attempt();
   });
 
+  // Firebase can report the same account more than once. Only a change of
+  // account (or a sign-out) may run the steps below again; otherwise a repeat
+  // would put the login screen back over an app someone is using.
+  let handledUid = null;
+  let authRun = 0;
   onAuthStateChanged(auth, async (user)=>{
     authAnswered = true;
+    const uid = user ? user.uid : null;
+    if(uid && uid === handledUid) return;
+    if(!uid || handledUid) forgetEmployee();   // signed out, or another account took over
+    handledUid = uid;
+    const run = ++authRun;
     if(user){
       await loadCompany();
+      const isDev = await isDevEmail(user.email);
+      if(run !== authRun) return;              // the account changed while loading
       // Developer is unlocked ONLY when the unlocking email is the dev's.
       // The shared/central account (and any other) falls through to the
       // ordinary employee gate — no Dev button, no Dev role.
-      if(await isDevEmail(user.email)){
+      if(isDev){
         const db = document.getElementById('loginDevBtn'); if(db) db.remove();
         window.currentRole = 'developer';
         window.currentEmployee = { username:'dev', name:'Developer', roleKey:'developer' };
         if(!window.__devLogoutWired){
           window.__devLogoutWired = true;
           wireLogout(async ()=>{
+            forgetEmployee();
             try{ await signOut(auth); }catch(e){ console.error('signOut failed', e); }
             location.reload();
           });
@@ -415,6 +489,7 @@ async function initFirebaseAuth(){
         enterApp('Developer \u00B7 ' + user.email);
       }else{
         stageEmployeeGate(signOut, auth, user);
+        await restoreEmployee();
       }
     }else{
       stageDeviceUnlock(auth, signInWithEmailAndPassword);
@@ -423,7 +498,7 @@ async function initFirebaseAuth(){
 }
 
 function initAuth(){
-  if(window.APP_MODE !== 'firebase'){ initLocalLogin(); return; }
+  if(window.APP_MODE !== 'firebase'){ initLocalLogin(); restoreEmployee(); return; }
   initFirebaseAuth();
 }
 

@@ -48,6 +48,46 @@ const STORE_ONLY = true;
 const STORE_HOME_MODULE = 'salesDashboard';   // landing page in store mode (was 'stock', which still exists)
 const KANBAN_VIEWS = new Set(['home', 'room', 'maincal', 'globalnote', 'notify']);
 
+// ---- last open page (this device) ----
+// Lets a reload come back to the page that was open. Saved with the username so
+// one person's page is never opened for another; auth.js clears it on logout.
+const LAST_VIEW_KEY = 'lionstack_last_view_v1_' + (window.APP_ENV || 'local');
+let viewMemoryOn = false;   // off until boot has read the saved page: the boot itself navigates home first
+function rememberView(){
+  const who = window.currentEmployee && window.currentEmployee.username;
+  if(!viewMemoryOn || !who || !currentView) return;
+  const m = currentView.type === 'module' ? getModule(currentView.moduleId) : null;
+  const tab = m && m.pageId ? document.querySelector('#' + m.pageId + ' .acc-subnav-btn.active[data-subpage]') : null;
+  try{ localStorage.setItem(LAST_VIEW_KEY, JSON.stringify({ username: who, view: currentView, tab: tab ? tab.dataset.subpage : null })); }
+  catch(e){ /* not critical */ }
+}
+window.forgetView = function(){
+  try{ localStorage.removeItem(LAST_VIEW_KEY); }catch(e){}
+};
+// Called once at the end of boot, after renderSidebar(). The sidebar is already
+// filtered by role, so a page is reopened only if it has an entry there.
+function openLastView(){
+  let saved = null;
+  try{ saved = JSON.parse(localStorage.getItem(LAST_VIEW_KEY) || 'null'); }catch(e){}
+  const who = window.currentEmployee && window.currentEmployee.username;
+  const v = saved && saved.username === who ? saved.view : null;
+  const allowed = !!v && [...document.querySelectorAll('#sidebarNav [data-nav]')].some(el=>
+    el.dataset.nav === v.type
+    && (v.type !== 'module' || el.dataset.module === v.moduleId)
+    && (v.type !== 'room' || (el.dataset.room === v.roomId && el.dataset.page === v.page)));
+  viewMemoryOn = true;
+  navigateTo(allowed ? v : { type:'home' });
+  if(!allowed || !saved.tab || v.type !== 'module') return;
+  // The module only draws the tabs this role may open, so a missing one is skipped.
+  const m = getModule(v.moduleId);
+  const btn = [...document.querySelectorAll('#' + m.pageId + ' .acc-subnav-btn[data-subpage]')].find(b=> b.dataset.subpage === saved.tab);
+  if(btn && !btn.classList.contains('active')) btn.click();
+}
+// Runs after the module's own click handler has switched the tab.
+document.addEventListener('click', (e)=>{
+  if(e.target.closest && e.target.closest('[data-subpage]')) rememberView();
+});
+
 let navCollapsed = new Set();
 function renderSidebar(){
   const nav = document.getElementById('sidebarNav');
@@ -162,6 +202,7 @@ function navigateTo(view){
     showOnlyPage('page-home');
     renderHomePage();
     renderSidebar();
+    rememberView();
     return;
   }
   if(view.type==='room'){
@@ -229,6 +270,7 @@ function navigateTo(view){
     renderInkSetting();
   }
   renderSidebar();
+  rememberView();
 }
 
 /* ---- Main Calendar: aggregates Task instances from every room ---- */
