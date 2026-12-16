@@ -1399,7 +1399,11 @@
     const maxCh = Math.max(0, ...D.channels.map(c=> c.amount)) || 1;
     const maxExp = Math.max(0, ...D.expenses.map(x=> x.amount)) || 1;
     const empty = `<p class="dash-empty">${esc(T('dash.noSales'))}</p>`;
-    const profitCard = (label, v)=> `<div class="dash-card dash-stat"><span>${esc(label)}</span><b${Math.round(v) < 0 ? ' class="dash-loss"' : ''}>${Math.round(v) < 0 ? '-' : ''}฿${dashMoney(Math.abs(v))}</b></div>`;
+    // Green card for a profit (or zero), red for a loss; judged on the rounded figure shown.
+    const profitCard = (label, v)=>{
+      const n = Math.round(v);
+      return `<div class="dash-card dash-stat ${n < 0 ? 'dash-loss' : 'dash-gain'}"><span>${esc(label)}</span><b>${n < 0 ? '−' : (n > 0 ? '+' : '')}฿${dashMoney(Math.abs(n))}</b></div>`;
+    };
 
     container.innerHTML = `
       <div class="dash">

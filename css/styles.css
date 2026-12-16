@@ -2651,7 +2651,8 @@ tr.ox-editing{ background:rgba(224,161,0,0.07); }
 
   /* ================= Sales Dashboard =================
      Colours come from the theme variables, so the page follows the user's
-     theme. Only "received" (green) and "outstanding" (yellow) are fixed. */
+     theme. Only "received" (green), "outstanding" (yellow)
+     and the profit cards (green / red) are fixed. */
   .dash{ --dash-rec:#8FBF95; --dash-pen:#FDBD31;
     max-width:1200px; margin:0 auto; display:flex; flex-direction:column; gap:24px; color:var(--c-text); }
   .dash h1, .dash h2{ margin:0; font-weight:700; }
@@ -2703,7 +2704,10 @@ tr.ox-editing{ background:rgba(224,161,0,0.07); }
   .dash-stat{ flex:1; padding:20px 24px; display:flex; flex-direction:column; justify-content:center; gap:6px; }
   .dash-stat span{ font-size:14px; color:var(--c-muted); }
   .dash-stat b{ font-size:28px; }
-  .dash-stat b.dash-loss{ color:var(--c-danger); }
+  /* profit cards: fixed colours on purpose, the same in every theme */
+  .dash-stat.dash-gain{ background:#1B7A43; border-color:#1B7A43; }
+  .dash-stat.dash-loss{ background:#B92D22; border-color:#B92D22; }
+  .dash-stat.dash-gain span, .dash-stat.dash-gain b, .dash-stat.dash-loss span, .dash-stat.dash-loss b{ color:#FFFFFF; }
   .dash-profit{ display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:20px; }
 
   .dash-section{ padding:24px 28px; display:flex; flex-direction:column; gap:14px; min-width:0; }
