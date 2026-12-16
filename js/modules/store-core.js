@@ -1260,6 +1260,7 @@
   let dashDay = '';            // picked day 'YYYY-MM-DD'; '' = today
   let dashMonth = '';          // picked month 'YYYY-MM';  '' = the current month
   let dashPickYear = 0;        // year shown in the open month picker; 0 = closed
+  let dashTopGroup = 'vehicle';   // best sellers card: 'vehicle' | 'spare'
   function dashReset(){ dashDay = ''; dashMonth = ''; dashPickYear = 0; }
   const dashToday = ()=> (typeof window.localIso === 'function') ? window.localIso() : new Date().toISOString().slice(0, 10);
   // Move the picked day / month. The future is never reachable.
@@ -1282,6 +1283,18 @@
   const DASH_DOW_TH = ['อาทิตย์','จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์'];
   const DASH_DOW_EN = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
   const dashMoney = (n)=> Math.round(n || 0).toLocaleString('en-US');
+
+  // Is this product in the "Spare Part" (อะไหล่) category? A category added in
+  // settings has a generated id as its name, so the Thai / English labels count too.
+  function dashIsSpare(prod){
+    const type = (prod && prod.productType) || '';
+    if(!type) return false;
+    const cat = (config.productTypes || []).find(x=> x.name === type) || { name: type };
+    return [cat.name, cat.nameEn, cat.nameTh].some(n=>{
+      const s = String(n || '').toLowerCase().replace(/[\s_-]+/g, '');
+      return s === 'sparepart' || s === 'spareparts' || s === 'อะไหล่';
+    });
+  }
 
   function dashData(){
     const today = dashToday();
@@ -1318,10 +1331,12 @@
       const ck = co.platform || '';
       chan[ck] = (chan[ck] || 0) + net;
     });
-    const topProducts = Object.values(prod).map(p=>{
+    // Best sellers: ranked by pieces sold (ties: the larger amount), top 5 of each group.
+    const ranked = Object.values(prod).map(p=>{
       const cur = p.id ? products_byId(p.id) : null;
-      return { ...p, name: (cur && cur.name) || p.name || "-" };
-    }).sort((a, b)=> b.amount - a.amount || b.qty - a.qty).slice(0, 5);
+      return { ...p, name: (cur && cur.name) || p.name || "-", spare: dashIsSpare(cur) };
+    }).sort((a, b)=> b.qty - a.qty || b.amount - a.amount);
+    const topProducts = { vehicle: ranked.filter(p=> !p.spare).slice(0, 5), spare: ranked.filter(p=> p.spare).slice(0, 5) };
     const channels = Object.keys(chan).map(k=> ({ name: k ? dispName('platforms', k) : T('dash.noChannel'), amount: chan[k] }))
       .sort((a, b)=> b.amount - a.amount);
 
@@ -1394,6 +1409,7 @@
       const h = (v > 0 && maxDay > 0) ? Math.max(2, v / maxDay * 100) : 0;
       return `<div class="dash-bar ${cls}" style="height:${h ? 'max(4px, ' + h.toFixed(2) + '%)' : '4px'}" title="${day} ${esc(monS)} · ฿${dashMoney(v)}"></div>`;
     }).join('');
+    const topList = D.products[dashTopGroup];
     const ticks = (arr)=> arr.map(n=> `<span>${n}</span>`).join('');
     const last = D.daysInMonth;
     const maxCh = Math.max(0, ...D.channels.map(c=> c.amount)) || 1;
@@ -1471,8 +1487,13 @@
 
         <div class="dash-pair">
           <section class="dash-card dash-section">
-            <h2>${esc(T('dash.top'))} · ${esc(periodLabel)}</h2>
-            ${D.products.length ? D.products.map((p, i)=> `
+            <div class="dash-sec-head dash-top-head">
+              <h2>${esc(T('dash.top'))} · ${esc(periodLabel)}</h2>
+              <div class="dash-tabs dash-top-tabs" role="tablist" aria-label="${esc(T('dash.top'))}">
+                ${['vehicle', 'spare'].map(g=> `<button type="button" role="tab" data-dash-top="${g}" aria-selected="${dashTopGroup === g}" class="${dashTopGroup === g ? 'active' : ''}">${esc(T('dash.top.' + g))}</button>`).join('')}
+              </div>
+            </div>
+            ${topList.length ? topList.map((p, i)=> `
               <div class="dash-prod">
                 <span class="dash-rank">${i + 1}</span>
                 <div class="dash-prod-name"><span>${esc(p.name)}</span><small>${esc(T('dash.qty').replace('{n}', p.qty.toLocaleString('en-US')))}</small></div>
@@ -1518,6 +1539,11 @@
     container.querySelectorAll('[data-dash-step]').forEach(b=> b.addEventListener('click', ()=>{
       dashStep(+b.dataset.dashStep);
       redraw(`[data-dash-step="${b.dataset.dashStep}"]`);
+    }));
+    container.querySelectorAll('[data-dash-top]').forEach(b=> b.addEventListener('click', ()=>{
+      if(dashTopGroup === b.dataset.dashTop) return;
+      dashTopGroup = b.dataset.dashTop;
+      redraw(`[data-dash-top="${dashTopGroup}"]`);
     }));
     const dateInp = container.querySelector('.dash-nav-date');
     container.querySelector('[data-dash-open]').addEventListener('click', ()=>{
@@ -6212,7 +6238,7 @@
       'dash.prevMonth': 'เดือนก่อนหน้า', 'dash.nextMonth': 'เดือนถัดไป', 'dash.pickMonth': 'เลือกเดือน', 'dash.prevYear': 'ปีก่อนหน้า', 'dash.nextYear': 'ปีถัดไป',
       'dash.total': 'ยอดขายรวม', 'dash.bills': '{n} บิล', 'dash.received': 'ได้รับเงินแล้ว', 'dash.pending': 'ค้างชำระ',
       'dash.avg': 'เฉลี่ยต่อบิล', 'dash.pendingBills': 'บิลที่ยังค้าง', 'dash.daily': 'ยอดขายรายวัน', 'dash.past': 'วันที่ผ่านมา',
-      'dash.max': 'สูงสุด', 'dash.top': 'สินค้าขายดี', 'dash.channels': 'แยกตามช่องทาง', 'dash.qty': '{n} ชิ้น',
+      'dash.max': 'สูงสุด', 'dash.top': 'สินค้าขายดี', 'dash.top.vehicle': 'ยานยนต์', 'dash.top.spare': 'อะไหล่', 'dash.channels': 'แยกตามช่องทาง', 'dash.qty': '{n} ชิ้น',
       'dash.noSales': 'ยังไม่มียอดขายในช่วงนี้', 'dash.noChannel': 'ไม่ระบุช่องทาง',
       'dash.expenses': 'รายจ่าย', 'dash.entries': '{n} รายการ', 'dash.noExpenses': 'ยังไม่มีรายจ่ายในช่วงนี้',
       'dash.billProfit': 'กำไรจากบิล', 'dash.netProfit': 'กำไรหลังหักรายจ่าย',
@@ -6303,7 +6329,7 @@
       'dash.prevMonth': 'Previous month', 'dash.nextMonth': 'Next month', 'dash.pickMonth': 'Pick a month', 'dash.prevYear': 'Previous year', 'dash.nextYear': 'Next year',
       'dash.total': 'Total sales', 'dash.bills': '{n} bills', 'dash.received': 'Received', 'dash.pending': 'Outstanding',
       'dash.avg': 'Average per bill', 'dash.pendingBills': 'Bills still owing', 'dash.daily': 'Daily sales', 'dash.past': 'Earlier days',
-      'dash.max': 'Peak', 'dash.top': 'Best sellers', 'dash.channels': 'By channel', 'dash.qty': '{n} pcs',
+      'dash.max': 'Peak', 'dash.top': 'Best sellers', 'dash.top.vehicle': 'Vehicles', 'dash.top.spare': 'Spare parts', 'dash.channels': 'By channel', 'dash.qty': '{n} pcs',
       'dash.noSales': 'No sales in this period yet', 'dash.noChannel': 'No channel set',
       'dash.expenses': 'Expenses', 'dash.entries': '{n} entries', 'dash.noExpenses': 'No expenses in this period yet',
       'dash.billProfit': 'Profit from bills', 'dash.netProfit': 'Profit after expenses',
