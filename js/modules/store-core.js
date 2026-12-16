@@ -3924,6 +3924,152 @@
     btnShip.addEventListener('click', ()=> generate('shipping'));
   }
 
+  /* ---- Document preview: A4 sheets + font sizes per section ---- */
+  const DOC_FONT_PARTS = ['head', 'party', 'items', 'totals', 'sign'];
+  const DOC_FONT_MIN = 70, DOC_FONT_MAX = 150;
+  // Saved sizes (percent) for one document type: config.docFont[type], shared by
+  // every device. Only sections that differ from 100% are stored.
+  function docFontSizes(type){
+    const saved = (config.docFont || {})[type] || {};
+    const out = {};
+    DOC_FONT_PARTS.forEach(k=>{
+      const n = Math.round(Number(saved[k]));
+      out[k] = n ? Math.min(DOC_FONT_MAX, Math.max(DOC_FONT_MIN, n)) : 100;
+    });
+    return out;
+  }
+  // Called by the preview window through window.opener. Resolves false when
+  // this page can't save (e.g. it was reloaded and the shop data isn't in yet).
+  window.__saveDocFont = async function(type, sizes){
+    if(!_storeLoaded || !DOCDEF[type]) return false;
+    const keep = {};
+    DOC_FONT_PARTS.forEach(k=>{ if(sizes[k] && sizes[k] !== 100) keep[k] = sizes[k]; });
+    const all = { ...(config.docFont || {}) };
+    if(Object.keys(keep).length) all[type] = keep; else delete all[type];
+    config.docFont = all;
+    try{ await saveConfig(); return true; }
+    catch(e){ console.error('[doc] saving font sizes failed', e); return false; }
+  };
+  // Runs INSIDE the preview window (its source is written into that document),
+  // so it must not use anything from this file. Lays the content out on fixed
+  // A4 sheets; printing outputs those same sheets, so the breaks are identical.
+  function docPreviewBoot(cfg){
+    const $ = (id)=> document.getElementById(id);
+    const stage = $('stage'), sheets = $('sheets'), panel = $('fontPanel');
+    const BODY_H = 269 * 96 / 25.4;              // A4 height less the 14mm margins, in px
+    const blocks = [...$('docSrc').children];    // moved between sheets, never copied
+    const table = blocks.find(b=> b.matches('table.items'));
+    const thead = table.tHead, rows = [...table.tBodies[0].rows];
+    const remark = blocks.find(b=> b.matches('.doc-remark'));
+    const lines = remark ? [...remark.children] : [];
+    let cur = null;
+
+    const bottom = (el)=> el.getBoundingClientRect().bottom - cur.getBoundingClientRect().top;
+    function newSheet(){
+      const wrap = document.createElement('div');
+      wrap.className = 'sheet-wrap';
+      wrap.innerHTML = '<div class="sheet-no"></div><div class="sheet"><div class="sheet-body"></div></div>';
+      sheets.appendChild(wrap);
+      cur = wrap.querySelector('.sheet-body');
+    }
+    // Taller than a whole page: let the sheet grow rather than cut anything off.
+    const checkOver = (el)=>{ if(bottom(el) > BODY_H) cur.parentNode.classList.add('over'); };
+    function place(el){
+      cur.appendChild(el);
+      if(bottom(el) > BODY_H && cur.children.length > 1){ newSheet(); cur.appendChild(el); }
+      checkOver(el);
+    }
+    // A block that may continue on the next page. makeBox() gives { el, into }.
+    function placeSplit(items, makeBox){
+      let box = makeBox(); cur.appendChild(box.el);
+      items.forEach(it=>{
+        box.into.appendChild(it);
+        if(bottom(box.el) > BODY_H){
+          if(box.into.children.length > 1){
+            it.remove(); newSheet(); box = makeBox(); cur.appendChild(box.el); box.into.appendChild(it);
+          }else if(cur.children.length > 1){ newSheet(); cur.appendChild(box.el); }
+        }
+        checkOver(box.el);
+      });
+    }
+    function tableBox(widths){
+      const el = table.cloneNode(false), body = document.createElement('tbody');
+      if(widths){
+        const cg = document.createElement('colgroup');
+        widths.forEach(w=>{ const c = document.createElement('col'); c.style.width = w + 'px'; cg.appendChild(c); });
+        el.style.tableLayout = 'fixed';
+        el.appendChild(cg);
+      }
+      el.appendChild(thead.cloneNode(true));     // the column headings repeat on every page
+      el.appendChild(body);
+      return { el, into: body };
+    }
+    function layout(){
+      const y = window.scrollY;
+      cfg.parts.forEach(k=> document.documentElement.style.setProperty('--f-' + k, cfg.sizes[k] / 100));
+      stage.style.height = stage.offsetHeight + 'px';      // keep the scroll position while rebuilding
+      sheets.style.transform = 'none';                     // measure at real size
+      sheets.textContent = '';
+      newSheet();
+      // Column widths come from the whole table, so they match on every page.
+      const probe = tableBox();
+      probe.into.append(...rows);
+      cur.appendChild(probe.el);
+      const widths = [...probe.el.tHead.rows[0].cells].map(c=> c.getBoundingClientRect().width);
+      probe.el.remove();
+      blocks.forEach(b=>{
+        if(b === table) placeSplit(rows, ()=> tableBox(widths));
+        else if(b === remark) placeSplit(lines, ()=>{ const el = remark.cloneNode(false); return { el, into: el }; });
+        else place(b);
+      });
+      const nos = sheets.querySelectorAll('.sheet-no');
+      nos.forEach((n, i)=>{ n.textContent = cfg.t.page.replace('{i}', i + 1).replace('{n}', nos.length); });
+      $('pageCount').textContent = cfg.t.pages.replace('{n}', nos.length);
+      fit();
+      window.scrollTo(0, y);
+      paint();
+    }
+    // Shrink the sheets to the window (phones). Screen only: print ignores it.
+    function fit(){
+      const w = sheets.offsetWidth, room = stage.clientWidth - 16;
+      const s = Math.min(1, room / w);
+      sheets.style.transform = s < 1 ? 'scale(' + s + ')' : 'none';
+      sheets.style.marginLeft = Math.max(0, (stage.clientWidth - w * s) / 2) + 'px';
+      stage.style.height = Math.ceil(sheets.offsetHeight * s) + 'px';
+    }
+    function paint(){
+      panel.querySelectorAll('[data-part]').forEach(row=>{
+        const v = cfg.sizes[row.dataset.part];
+        row.querySelector('output').textContent = v + '%';
+        row.querySelector('[data-step="-1"]').disabled = v <= cfg.min;
+        row.querySelector('[data-step="1"]').disabled = v >= cfg.max;
+      });
+    }
+    async function save(){
+      let ok = false;
+      try{ ok = !!(window.opener && !window.opener.closed && await window.opener.__saveDocFont(cfg.type, { ...cfg.sizes })); }
+      catch(e){ ok = false; }
+      $('saveFail').hidden = ok;
+    }
+    panel.addEventListener('click', (e)=>{
+      const btn = e.target.closest('button');
+      if(!btn) return;
+      if(btn.id === 'fontReset') cfg.parts.forEach(k=> cfg.sizes[k] = 100);
+      else{
+        const k = btn.closest('[data-part]').dataset.part;
+        cfg.sizes[k] = Math.min(cfg.max, Math.max(cfg.min, cfg.sizes[k] + 5 * btn.dataset.step));
+      }
+      layout();
+      save();
+    });
+    $('printBtn').addEventListener('click', ()=> window.print());
+    window.addEventListener('resize', fit);
+    panel.open = window.innerWidth > 1100;
+    layout();
+    // Text is measured again once the document font is in.
+    if(document.fonts) Promise.all(['400', '700'].map(w=> document.fonts.load(w + ' 16px "TH Sarabun New"', 'กA1'))).then(layout, ()=>{});
+  }
+
   function buildDocumentHtml(order, opts){
     const def = DOCDEF[opts.type] || DOCDEF.rv;
     const T = window.moduleI18n(ID, opts.lang);   // TH/EN doc-language override
@@ -4004,7 +4150,7 @@
     const creatorName = order.createdByLabel || order.createdBy || '';
     const stamp = b.stamp ? '<img class="stamp-img" src="'+esc2(b.stamp)+'" alt="">' : '';
 
-    return '<!DOCTYPE html><html lang="'+(opts.lang==='en'?'en':'th')+'"><head><meta charset="utf-8">'+
+    return '<!DOCTYPE html><html lang="'+(opts.lang==='en'?'en':'th')+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
       '<title>'+esc(T(def.title))+' '+esc2(docNo)+(scope==='goods'?' ('+esc(T('doc.goodsOnly'))+')':(scope==='shipping'?' ('+esc(T('doc.shipOnly'))+')':''))+'</title>'+
       '<style>'+
         // TH Sarabun New (the official Thai document font, successor of TH Sarabun PSK),
@@ -4012,48 +4158,86 @@
         // this document is written into a blank popup window.
         '@font-face{font-family:\'TH Sarabun New\';font-weight:400;src:url('+docFontUrl('THSarabunNew.woff')+') format(\'woff\');}'+
         '@font-face{font-family:\'TH Sarabun New\';font-weight:700;src:url('+docFontUrl('THSarabunNew-Bold.woff')+') format(\'woff\');}'+
-        '*{box-sizing:border-box;margin:0;padding:0;font-family:\'TH Sarabun New\',sans-serif;letter-spacing:0.02em;}'+
+        // geometricPrecision: screen text gets the same widths as print, so lines wrap alike.
+        '*{box-sizing:border-box;margin:0;padding:0;font-family:\'TH Sarabun New\',sans-serif;letter-spacing:0.02em;text-rendering:geometricPrecision;-webkit-print-color-adjust:exact;print-color-adjust:exact;}'+
+        'html{-webkit-text-size-adjust:100%;text-size-adjust:100%;}'+
         'body{background:#ececec;color:#1a1a1a;font-size:17px;}'+
-        '.toolbar{position:sticky;top:0;background:#2B2E26;color:#fff;padding:10px 16px;display:flex;justify-content:center;gap:10px;}'+
-        '.toolbar button{padding:8px 18px;border:none;border-radius:8px;background:#6B7F58;color:#fff;font-size:14px;font-weight:600;cursor:pointer;}'+
-        '.page{width:210mm;min-height:297mm;margin:16px auto;background:#fff;padding:18mm 16mm;box-shadow:0 2px 16px rgba(0,0,0,0.15);}'+
+        '.toolbar{position:sticky;top:0;z-index:5;background:#2B2E26;color:#fff;padding:10px 16px;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px 16px;}'+
+        '.toolbar button,.toolbar summary{min-height:40px;padding:8px 16px;border:none;border-radius:8px;background:#6B7F58;color:#fff;font-size:18px;font-weight:700;cursor:pointer;}'+
+        '.toolbar button:disabled{opacity:0.35;cursor:not-allowed;}'+
+        '#pageCount{font-size:18px;}'+
+        '#fontPanel summary{background:#4A5040;}'+
+        '.font-rows{margin-top:10px;display:flex;flex-direction:column;gap:6px;}'+
+        '.font-row{display:flex;align-items:center;gap:6px;font-size:18px;}'+
+        '.font-row span{flex:1;}.font-row output{width:48px;text-align:center;}'+
+        '.font-row button{min-width:46px;padding:6px 8px;}'+
+        '#fontReset{background:#4A5040;margin-top:4px;}'+
+        '#saveFail{max-width:300px;font-size:17px;color:#FFC9BF;}'+
+        '#stage{overflow:hidden;}'+
+        '#sheets{width:210mm;transform-origin:0 0;}'+
+        '.sheet-no{padding:14px 0 6px;font-size:17px;color:#555;text-align:center;}'+
+        '.sheet{width:210mm;height:297mm;padding:14mm;background:#fff;box-shadow:0 2px 16px rgba(0,0,0,0.25);}'+
+        '.sheet.over{height:auto;min-height:297mm;}'+
+        '.sheet-body{display:flow-root;}'+
+        '.sheet-wrap:last-child{padding-bottom:24px;}'+
+        // Wide window: the panel stays open beside the paper. Otherwise it folds into the bar.
+        '@media screen and (min-width:1101px){ #fontPanel{position:fixed;top:72px;right:16px;width:300px;padding:12px;border-radius:12px;background:#2B2E26;} #stage{margin-right:320px;} }'+
+        '@media screen and (max-width:1100px){ #fontPanel[open]{order:9;width:100%;max-width:420px;} }'+
         '.head{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #333;padding-bottom:14px;margin-bottom:18px;}'+
         '.biz{display:flex;gap:12px;align-items:flex-start;max-width:60%;}'+
-        '.doc-remark{margin:14px 0 4px;padding:10px 12px;border:1px solid #ddd;border-radius:6px;font-size:16px;line-height:1.6;color:#444;}'+
+        '.doc-remark{margin:14px 0 4px;padding:10px 12px;border:1px solid #ddd;border-radius:6px;font-size:calc(16px * var(--f-sign, 1));line-height:1.6;color:#444;}'+
         '.biz-logo{width:64px;height:64px;object-fit:contain;}'+
-        '.biz-name{font-size:22px;font-weight:700;}'+
-        '.biz-meta{font-size:16px;color:#444;line-height:1.5;margin-top:2px;}'+
+        '.biz-name{font-size:calc(22px * var(--f-head, 1));font-weight:700;}'+
+        '.biz-meta{font-size:calc(16px * var(--f-head, 1));color:#444;line-height:1.5;margin-top:2px;}'+
         '.doc-title{text-align:right;}'+
-        '.doc-title h1{font-size:26px;font-weight:700;}'+
-        '.doc-meta{font-size:16.5px;color:#333;margin-top:6px;line-height:1.6;}'+
+        '.doc-title h1{font-size:calc(26px * var(--f-head, 1));font-weight:700;}'+
+        '.doc-meta{font-size:calc(16.5px * var(--f-head, 1));color:#333;margin-top:6px;line-height:1.6;}'+
         '.party{background:#f6f6f2;border:1px solid #e2e2da;border-radius:8px;padding:12px 14px;margin-bottom:18px;}'+
-        '.party .lbl{font-size:16px;color:#666;}'+
-        '.party .nm{font-size:19px;font-weight:600;}'+
-        '.party .ad{font-size:16.5px;color:#444;line-height:1.5;margin-top:2px;}'+
+        '.party .lbl{font-size:calc(16px * var(--f-party, 1));color:#666;}'+
+        '.party .nm{font-size:calc(19px * var(--f-party, 1));font-weight:600;}'+
+        '.party .ad{font-size:calc(16.5px * var(--f-party, 1));color:#444;line-height:1.5;margin-top:2px;}'+
         'table.items{width:100%;border-collapse:collapse;margin-bottom:14px;}'+
-        'table.items th{background:#333;color:#fff;font-size:16.5px;font-weight:600;padding:8px 10px;text-align:left;}'+
-        'table.items td{padding:8px 10px;border-bottom:1px solid #eee;font-size:16.5px;}'+
-        'table.items .c{text-align:center;}table.items .r{text-align:right;}'+
+        // Enlarged text: tighter side padding and a floor for the item name, so the
+        // number columns can't squeeze it; a long product code wraps instead.
+        'table.items th{background:#333;color:#fff;font-size:calc(16.5px * var(--f-items, 1));font-weight:600;padding:8px min(10px, calc(10px * (2 - var(--f-items, 1))));text-align:left;}'+
+        'table.items td{padding:8px min(10px, calc(10px * (2 - var(--f-items, 1))));border-bottom:1px solid #eee;font-size:calc(16.5px * var(--f-items, 1));}'+
+        'table.items th:nth-child(3){min-width:200px;}table.items th:nth-child(2){min-width:60px;}table.items td:nth-child(2){overflow-wrap:anywhere;}'+
+        'table.items .c{text-align:center;}table.items .r{text-align:right;white-space:nowrap;}'+
         '.bottom{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;}'+
-        '.words{flex:1;background:#f6f6f2;border:1px dashed #bbb;border-radius:8px;padding:12px 14px;font-size:17px;}'+
-        '.words .lbl{font-size:15.5px;color:#666;}'+
+        '.words{flex:1;background:#f6f6f2;border:1px dashed #bbb;border-radius:8px;padding:12px 14px;font-size:calc(17px * var(--f-totals, 1));}'+
+        '.words .lbl{font-size:calc(15.5px * var(--f-totals, 1));color:#666;}'+
         '.words .val{font-weight:700;margin-top:2px;}'+
-        '.words .pay{font-size:16px;color:#444;margin-top:8px;}'+
+        '.words .pay{font-size:calc(16px * var(--f-totals, 1));color:#444;margin-top:8px;}'+
         'table.totals{width:300px;border-collapse:collapse;}'+
-        'table.totals td{padding:6px 8px;font-size:16.5px;}'+
-        'table.totals .tl{color:#555;}table.totals .r{text-align:right;}'+
-        'table.totals tr.grand td{border-top:2px solid #333;font-size:19px;font-weight:700;padding-top:8px;}'+
+        'table.totals td{padding:6px 8px;font-size:calc(16.5px * var(--f-totals, 1));}'+
+        'table.totals .tl{color:#555;}table.totals .r{text-align:right;white-space:nowrap;}'+
+        'table.totals tr.grand td{border-top:2px solid #333;font-size:calc(19px * var(--f-totals, 1));font-weight:700;padding-top:8px;}'+
         '.signs{display:flex;justify-content:space-between;gap:40px;margin-top:48px;}'+
         '.sign-box{flex:1;text-align:center;}'+
         '.sign-space{height:70px;position:relative;display:flex;align-items:flex-end;justify-content:center;}'+
         '.sig-img{max-height:60px;max-width:180px;object-fit:contain;}'+
         '.stamp-img{position:absolute;right:20px;bottom:0;max-height:80px;opacity:0.85;}'+
-        '.sign-line{border-top:1px dotted #333;padding-top:6px;font-size:16.5px;color:#333;}'+
-        '.note{font-size:15px;color:#888;text-align:center;margin-top:24px;}'+
-        '@media print{ body{background:#fff;} .toolbar{display:none;} .page{margin:0;box-shadow:none;width:auto;min-height:auto;padding:14mm;} @page{size:A4;margin:0;} }'+
+        '.sign-line{border-top:1px dotted #333;padding-top:6px;font-size:calc(16.5px * var(--f-sign, 1));color:#333;}'+
+        '.note{font-size:calc(15px * var(--f-sign, 1));color:#888;text-align:center;margin-top:24px;}'+
+        // The printed page IS the preview sheet. The height is a hair under A4 so
+        // rounding can never push out an extra blank page.
+        '@page{size:A4 portrait;margin:0;}'+
+        '@media print{ body{background:#fff;} .toolbar,.sheet-no{display:none;} #stage{height:auto!important;overflow:visible;margin:0;} #sheets{transform:none!important;margin:0!important;}'+
+          ' .sheet-wrap{break-after:page;} .sheet-wrap:last-child{break-after:auto;padding:0;} .sheet{height:296.5mm;box-shadow:none;} .sheet.over{min-height:296.5mm;} }'+
       '</style></head><body>'+
-      '<div class="toolbar"><button onclick="window.print()">🖨️ '+esc(T('doc.print'))+'</button></div>'+
-      '<div class="page">'+
+      '<div class="toolbar"><button type="button" id="printBtn">🖨️ '+esc(T('doc.print'))+'</button><span id="pageCount"></span>'+
+        '<details id="fontPanel"><summary>'+esc(T('doc.fs.title'))+'</summary><div class="font-rows">'+
+          DOC_FONT_PARTS.map(k=>{
+            const name = esc(T('doc.fs.' + k));
+            return '<div class="font-row" data-part="'+k+'"><span>'+name+'</span>'+
+              '<button type="button" data-step="-1" aria-label="'+name+' A−">A−</button><output></output>'+
+              '<button type="button" data-step="1" aria-label="'+name+' A+">A+</button></div>';
+          }).join('')+
+          '<button type="button" id="fontReset">'+esc(T('doc.fs.reset'))+'</button>'+
+          '<p id="saveFail" role="status" hidden>'+esc(T('doc.fs.saveFail'))+'</p>'+
+        '</div></details></div>'+
+      '<div id="stage"><div id="sheets"></div></div>'+
+      '<div id="docSrc" hidden>'+
         '<div class="head">'+
           '<div class="biz">'+logo+'<div><div class="biz-name">'+(bName?esc2(bName):esc(T('doc.yourStore')))+'</div>'+
             '<div class="biz-meta">'+nl2br(bAddress)+(b.phone?'<br>โทร. '+esc2(b.phone):'')+(b.taxId?'<br>เลขประจำตัวผู้เสียภาษี '+esc2(b.taxId):'')+(b.branch?'<br>'+esc(T('bp.branch'))+' '+esc2(b.branch):'')+'</div></div>'+
@@ -4085,14 +4269,21 @@
           // The remark belongs to the bill. config.docNote is only the default a
           // new bill starts from — older bills that predate the field fall back to it.
           const rk = (order.remark != null) ? order.remark : (config.docNote || '');
-          return rk ? '<div class="doc-remark"><b>'+esc(T('cd.remark'))+'</b><br>'+nl2br(rk)+'</div>' : '';
+          // One element per line, so a long remark can continue on the next page.
+          return rk ? '<div class="doc-remark"><div><b>'+esc(T('cd.remark'))+'</b></div>'+
+            String(rk).split('\n').map(l=> '<div>'+(esc2(l) || '<br>')+'</div>').join('')+'</div>' : '';
         })()+
-        '<div class="signs">'+
+        '<div><div class="signs">'+
           '<div class="sign-box"><div class="sign-space"></div><div class="sign-line">'+esc(T(def.signL))+'</div></div>'+
           '<div class="sign-box"><div class="sign-space">'+(sellerSign||sign)+stamp+'</div><div class="sign-line">'+esc(T(def.signR))+(sellerName?' \u00B7 '+sellerName:(bName?' · '+esc2(bName):''))+'</div></div>'+
         '</div>'+
-        '<div class="note">'+esc(T('doc.footNote'))+'</div>'+
-      '</div></body></html>';
+        '<div class="note">'+esc(T('doc.footNote'))+'</div></div>'+
+      '</div>'+
+      '<script>('+docPreviewBoot.toString()+')('+JSON.stringify({
+        type: DOCDEF[opts.type] ? opts.type : 'rv', sizes: docFontSizes(DOCDEF[opts.type] ? opts.type : 'rv'),
+        parts: DOC_FONT_PARTS, min: DOC_FONT_MIN, max: DOC_FONT_MAX,
+        t: { page: T('doc.fs.page'), pages: T('doc.fs.pages') }
+      }).replace(/</g, '\\u003c')+');</scr'+'ipt></body></html>';
   }
 
   function openOrderModal(row, body, onDone){
@@ -6310,6 +6501,8 @@
       'doc.noProfile': '⚠ ยังไม่ได้กรอกข้อมูลร้านในหน้า Setting เอกสารจะไม่มีหัวร้าน', 'doc.reference':'\u0E2D\u0E49\u0E32\u0E07\u0E2D\u0E34\u0E07', 'doc.createdBy':'\u0E1C\u0E39\u0E49\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23', 'doc.custTaxId':'\u0E40\u0E25\u0E02\u0E1B\u0E23\u0E30\u0E08\u0E33\u0E15\u0E31\u0E27\u0E1C\u0E39\u0E49\u0E40\u0E2A\u0E35\u0E22\u0E20\u0E32\u0E29\u0E35', 'doc.custPhone':'\u0E42\u0E17\u0E23.', 'doc.col.code':'\u0E23\u0E2B\u0E31\u0E2A\u0E2A\u0E34\u0E19\u0E04\u0E49\u0E32', 'doc.taxCustomer':'\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E1C\u0E39\u0E49\u0E0B\u0E37\u0E49\u0E2D (\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E43\u0E1A\u0E01\u0E33\u0E01\u0E31\u0E1A\u0E20\u0E32\u0E29\u0E35)', 'doc.taxCustomerHint':'\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E15\u0E23\u0E07\u0E19\u0E35\u0E49\u0E08\u0E30\u0E44\u0E1B\u0E41\u0E17\u0E19\u0E0A\u0E37\u0E48\u0E2D-\u0E17\u0E35\u0E48\u0E2D\u0E22\u0E39\u0E48\u0E1C\u0E39\u0E49\u0E23\u0E31\u0E1A\u0E1A\u0E19\u0E40\u0E2D\u0E01\u0E2A\u0E32\u0E23 \u00B7 \u0E23\u0E30\u0E1A\u0E1A\u0E08\u0E30\u0E08\u0E33\u0E44\u0E27\u0E49\u0E43\u0E2B\u0E49', 'doc.custCompany':'\u0E0A\u0E37\u0E48\u0E2D\u0E1A\u0E23\u0E34\u0E29\u0E31\u0E17\u0E25\u0E39\u0E01\u0E04\u0E49\u0E32', 'doc.custAddress':'\u0E17\u0E35\u0E48\u0E2D\u0E22\u0E39\u0E48\u0E1A\u0E23\u0E34\u0E29\u0E31\u0E17\u0E25\u0E39\u0E01\u0E04\u0E49\u0E32', 'doc.dp.title':'\u0E43\u0E1A\u0E23\u0E31\u0E1A\u0E21\u0E31\u0E14\u0E08\u0E33', 'doc.dp.disabled':'\u0E2D\u0E2D\u0E01\u0E44\u0E14\u0E49\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E1A\u0E34\u0E25\u0E17\u0E35\u0E48\u0E22\u0E31\u0E07\u0E21\u0E35\u0E22\u0E2D\u0E14\u0E04\u0E49\u0E32\u0E07\u0E0A\u0E33\u0E23\u0E30', 'doc.dp.paid':'\u0E23\u0E31\u0E1A\u0E21\u0E31\u0E14\u0E08\u0E33\u0E41\u0E25\u0E49\u0E27', 'doc.dp.balance':'\u0E04\u0E07\u0E40\u0E2B\u0E25\u0E37\u0E2D\u0E15\u0E49\u0E2D\u0E07\u0E0A\u0E33\u0E23\u0E30', 'doc.st.deposit':'\u0E44\u0E14\u0E49\u0E23\u0E31\u0E1A\u0E40\u0E07\u0E34\u0E19\u0E21\u0E31\u0E14\u0E08\u0E33\u0E44\u0E27\u0E49\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27', 'doc.tx.title':'\u0E43\u0E1A\u0E01\u0E33\u0E01\u0E31\u0E1A\u0E20\u0E32\u0E29\u0E35', 'doc.vatCalc':'\u0E1A\u0E34\u0E25\u0E19\u0E35\u0E49\u0E04\u0E33\u0E19\u0E27\u0E13 VAT 7%', 'doc.splitHint':'\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E19\u0E35\u0E49\u0E1C\u0E39\u0E01\u0E01\u0E31\u0E1A\u0E1A\u0E34\u0E25 \u2014 \u0E16\u0E49\u0E32\u0E41\u0E22\u0E01\u0E1A\u0E34\u0E25 \u0E04\u0E48\u0E32\u0E2A\u0E48\u0E07\u0E08\u0E30\u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E04\u0E34\u0E14 VAT \u0E41\u0E25\u0E30 NET \u0E08\u0E30\u0E1B\u0E23\u0E31\u0E1A\u0E43\u0E2B\u0E49\u0E17\u0E31\u0E19\u0E17\u0E35', 'doc.splitShort':'\u0E41\u0E22\u0E01', 'doc.payFromOrder':'\u0E27\u0E34\u0E18\u0E35\u0E0A\u0E33\u0E23\u0E30\u0E40\u0E07\u0E34\u0E19 (\u0E15\u0E32\u0E21\u0E17\u0E35\u0E48\u0E23\u0E30\u0E1A\u0E38\u0E43\u0E19\u0E1A\u0E34\u0E25)', 'eh.billDetails':'\u0E23\u0E32\u0E22\u0E25\u0E30\u0E40\u0E2D\u0E35\u0E22\u0E14\u0E40\u0E01\u0E35\u0E48\u0E22\u0E27\u0E01\u0E31\u0E1A\u0E1A\u0E34\u0E25', 'doc.splitMode':'\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E1A\u0E34\u0E25', 'doc.splitTogether':'\u0E23\u0E27\u0E21\u0E2A\u0E34\u0E19\u0E04\u0E49\u0E32+\u0E04\u0E48\u0E32\u0E2A\u0E48\u0E07', 'doc.splitApart':'\u0E41\u0E22\u0E01\u0E1A\u0E34\u0E25', 'doc.makeGoods':'\u0E2D\u0E2D\u0E01\u0E1A\u0E34\u0E25\u0E2A\u0E34\u0E19\u0E04\u0E49\u0E32', 'doc.makeShip':'\u0E2D\u0E2D\u0E01\u0E1A\u0E34\u0E25\u0E04\u0E48\u0E32\u0E2A\u0E48\u0E07', 'doc.goodsOnly':'\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E2A\u0E34\u0E19\u0E04\u0E49\u0E32', 'doc.shipOnly':'\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E04\u0E48\u0E32\u0E2A\u0E48\u0E07', 'doc.taxId':'\u0E40\u0E25\u0E02\u0E1B\u0E23\u0E30\u0E08\u0E33\u0E15\u0E31\u0E27\u0E1C\u0E39\u0E49\u0E40\u0E2A\u0E35\u0E22\u0E20\u0E32\u0E29\u0E35', 'bp.branch':'\u0E2A\u0E32\u0E02\u0E32', 'bp.branchDefault':'\u0E2A\u0E33\u0E19\u0E31\u0E01\u0E07\u0E32\u0E19\u0E43\u0E2B\u0E0D\u0E48', 'pay.vatNo':'\u0E44\u0E21\u0E48\u0E04\u0E34\u0E14 VAT', 'doc.vat': 'คำนวณ VAT 7% (ราคารวม VAT แล้ว)',
       'doc.payMethod': 'วิธีชำระเงิน', 'doc.pay.cash': 'เงินสด', 'doc.pay.transfer': 'โอนเงิน', 'doc.pay.other': 'อื่น ๆ',
       'doc.make': 'ออกเอกสาร', 'doc.popupBlocked': 'เบราว์เซอร์บล็อกป๊อปอัป กรุณาอนุญาตแล้วลองใหม่', 'doc.print': 'พิมพ์ / บันทึก PDF',
+      'doc.fs.title': 'ขนาดตัวอักษร', 'doc.fs.head': 'หัวเอกสาร', 'doc.fs.party': 'ข้อมูลลูกค้า', 'doc.fs.items': 'ตารางสินค้า', 'doc.fs.totals': 'ยอดรวม', 'doc.fs.sign': 'ลายเซ็นและหมายเหตุ',
+      'doc.fs.reset': 'คืนค่าเริ่มต้น', 'doc.fs.page': 'หน้า {i} / {n}', 'doc.fs.pages': 'รวม {n} หน้า', 'doc.fs.saveFail': 'จำขนาดนี้ไม่สำเร็จ ยังพิมพ์ได้ตามปกติ ถ้าต้องการให้จำ ให้เปิดเอกสารนี้ใหม่จากแอปแล้วปรับอีกครั้ง',
       'doc.yourStore': '(ชื่อร้านของคุณ)', 'doc.no': 'เลขที่', 'doc.date': 'วันที่', 'doc.receivedFrom': 'ได้รับเงินจาก', 'doc.ref': 'อ้างอิงเลขที่',
       'doc.col.no': 'ลำดับ', 'doc.col.item': 'รายการ', 'doc.col.qty': 'จำนวน', 'doc.col.unit': 'ราคา/หน่วย', 'doc.col.amount': 'จำนวนเงิน',
       'doc.subtotal': 'รวมเป็นเงิน', 'doc.discount': 'ส่วนลด', 'doc.shipping':'ค่าจัดส่ง', 'doc.itemDiscount':'ส่วนลดสินค้า', 'doc.shipDiscount':'ส่วนลดค่าส่ง', 'doc.overallDiscount':'ส่วนลดรวมบิล', 'doc.totalDiscount':'ส่วนลดทั้งหมด', 'doc.showDiscounts':'แสดงส่วนลด', 'doc.discItem':'สินค้า', 'doc.discShip':'ค่าส่ง', 'doc.discOverall':'รวมบิล', 'doc.language':'ภาษาเอกสาร', 'doc.langTh':'ไทย', 'doc.langEn':'อังกฤษ', 'doc.beforeVat': 'มูลค่าก่อน VAT', 'doc.vat7': 'ภาษีมูลค่าเพิ่ม 7%', 'doc.grand': 'รวมทั้งสิ้น',
@@ -6401,6 +6594,8 @@
       'doc.noProfile': '⚠ No business profile set in Settings — the document will have no header.', 'doc.reference':'Reference', 'doc.createdBy':'Created by', 'doc.custTaxId':'Tax ID', 'doc.custPhone':'Tel.', 'doc.col.code':'Code', 'doc.taxCustomer':'Buyer details (for the tax invoice)', 'doc.taxCustomerHint':'These replace the recipient block on the document · they are remembered for next time', 'doc.custCompany':'Customer company name', 'doc.custAddress':'Customer company address', 'doc.dp.title':'Deposit Receipt', 'doc.dp.disabled':'Available only while a balance is outstanding', 'doc.dp.paid':'Deposit received', 'doc.dp.balance':'Balance due', 'doc.st.deposit':'Deposit received with thanks', 'doc.tx.title':'Tax Invoice', 'doc.vatCalc':'This bill is charged VAT 7%', 'doc.splitHint':'This layout belongs to the bill — with a separate shipping document, shipping is outside the VAT base and NET updates immediately', 'doc.splitShort':'split', 'doc.payFromOrder':'Payment method (from the bill)', 'eh.billDetails':'Bill details', 'doc.splitMode':'Document layout', 'doc.splitTogether':'Goods + shipping together', 'doc.splitApart':'Separate documents', 'doc.makeGoods':'Goods document', 'doc.makeShip':'Shipping document', 'doc.goodsOnly':'goods only', 'doc.shipOnly':'shipping only', 'doc.taxId':'Tax ID', 'bp.branch':'Branch', 'bp.branchDefault':'Head Office', 'pay.vatNo':'No VAT', 'doc.vat': 'Calculate VAT 7% (VAT-inclusive)',
       'doc.payMethod': 'Payment method', 'doc.pay.cash': 'Cash', 'doc.pay.transfer': 'Bank transfer', 'doc.pay.other': 'Other',
       'doc.make': 'Generate', 'doc.popupBlocked': 'Popup blocked — please allow popups and try again.', 'doc.print': 'Print / Save PDF',
+      'doc.fs.title': 'Font size', 'doc.fs.head': 'Header', 'doc.fs.party': 'Customer', 'doc.fs.items': 'Item table', 'doc.fs.totals': 'Totals', 'doc.fs.sign': 'Signatures & remark',
+      'doc.fs.reset': 'Reset to default', 'doc.fs.page': 'Page {i} / {n}', 'doc.fs.pages': '{n} page(s)', 'doc.fs.saveFail': 'These sizes were not saved. You can still print; to save them, reopen this document from the app and adjust again.',
       'doc.yourStore': '(Your store name)', 'doc.no': 'No.', 'doc.date': 'Date', 'doc.receivedFrom': 'Received from', 'doc.ref': 'Ref.',
       'doc.col.no': 'No.', 'doc.col.item': 'Description', 'doc.col.qty': 'Qty', 'doc.col.unit': 'Unit price', 'doc.col.amount': 'Amount',
       'doc.subtotal': 'Subtotal', 'doc.discount': 'Discount', 'doc.shipping':'Shipping', 'doc.itemDiscount':'Item Discount', 'doc.shipDiscount':'Shipping Discount', 'doc.overallDiscount':'Overall Discount', 'doc.totalDiscount':'Total Discount', 'doc.showDiscounts':'Show discounts', 'doc.discItem':'Item', 'doc.discShip':'Shipping', 'doc.discOverall':'Overall', 'doc.language':'Document language', 'doc.langTh':'Thai', 'doc.langEn':'English', 'doc.beforeVat': 'Before VAT', 'doc.vat7': 'VAT 7%', 'doc.grand': 'Grand total',
